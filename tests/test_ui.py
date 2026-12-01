@@ -277,3 +277,32 @@ def test_memory_setup_preferences_and_incognito_chat(app, live):
     expect(box).to_contain_text("Locked")
     page.locator("#sidebar [data-new-mode='incognito']").click()
     expect(page.locator("#mode-chip")).to_have_text("Incognito · not saved")
+
+
+def test_composer_chips_permission_bypass_and_unfiltered(app):
+    page = app
+    perm = page.locator("#chip-perm")
+    expect(perm).to_be_visible(timeout=5000)
+    expect(perm).to_contain_text("Auto")
+    perm.click()
+    page.locator("#menu .menu-opt[data-value='bypass']").click()
+    dialog = page.locator("#bypass-dialog")
+    expect(dialog).to_be_visible()
+    expect(page.locator("#bypass-ok")).to_be_disabled()
+    page.fill("#bypass-input", "BYPASS")
+    page.click("#bypass-ok")
+    expect(dialog).to_be_hidden()
+    expect(page.locator("#bypass-banner")).to_be_visible()
+    expect(perm).to_contain_text("Bypass")
+    page.click("#btn-bypass-off")
+    expect(page.locator("#bypass-banner")).to_be_hidden()
+
+    page.locator("#chip-model").click()
+    page.locator("#menu .menu-opt[data-value='action']").click()
+    expect(page.locator("#unfiltered-badge")).to_be_visible()
+    expect(perm).to_be_disabled()
+    expect(perm).to_contain_text("Manual")
+    page.locator("#chip-model").click()
+    page.locator("#menu .menu-opt[data-value='off']").click()
+    expect(page.locator("#unfiltered-badge")).to_be_hidden()
+    expect(perm).to_be_enabled()

@@ -53,6 +53,7 @@ class PendingApproval:
     event: threading.Event = field(default_factory=threading.Event)
     decision: str | None = None
     by: str | None = None
+    meta: Dict[str, Any] = field(default_factory=dict)   # influenced_by / flags, shown on the card
 
 
 @dataclass
@@ -115,10 +116,13 @@ class AsyncApprover:
         with self._lock:
             if self._closed:
                 return False
-            p = PendingApproval(id=secrets.token_hex(8), tool=tool, args=args, created=time.time())
+            args = dict(args)
+            meta = {k: args.pop(k) for k in ("influenced_by", "flags") if k in args}
+            meta["approve_all"] = allow_all
+            p = PendingApproval(id=secrets.token_hex(8), tool=tool, args=args, created=time.time(), meta=meta)
             self._pending[p.id] = p
         self.publish({"type": "approval.request", "approval_id": p.id, "tool": tool, "args": args,
-                      "timeout_s": self.timeout_s})
+                      "timeout_s": self.timeout_s} | meta)
         answered = p.event.wait(self.timeout_s)
         with self._lock:
             self._pending.pop(p.id, None)
@@ -180,7 +184,7 @@ class AsyncApprover:
     def pending(self) -> List[Dict[str, Any]]:
         with self._lock:
             out = [{"approval_id": p.id, "tool": p.tool, "args": p.args, "created": p.created,
-                    "timeout_s": self.timeout_s} for p in self._pending.values()]
+                    "timeout_s": self.timeout_s} | p.meta for p in self._pending.values()]
             out += [{"choice_id": c.id, "question": c.question, "options": c.options, "multiple": c.multiple,
                      "suggested": c.suggested, "created": c.created, "timeout_s": self.timeout_s}
                     for c in self._choices.values()]

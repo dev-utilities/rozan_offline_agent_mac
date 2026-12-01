@@ -16,7 +16,9 @@ from typing import Any, Dict, FrozenSet, List, Tuple
 
 from urllib.parse import urlparse
 
+from . import modes
 from .approval import Approver
+from .planner import RESERVED_ARGS
 from .domains import KnownDomains
 from .audit import Audit
 from .planner import ForEachStep, Plan, QuarantineStep, Step, ToolStep
@@ -109,12 +111,21 @@ class Executor:
             if req not in raw_args:
                 raise ExecutionError(f"step {step.id}: {step.tool} missing required arg {req!r}")
 
+        mode = modes.settings()
+        influence: list = []
         try:
             if self.allowed_tools is not None and step.tool not in self.allowed_tools:
                 raise PolicyViolation(f"{step.tool} is outside what this task was asked to do")
-            self.policy.check_flow(step.tool, arg_sources, where="args")
-            if control:
-                self.policy.check_flow(step.tool, control, where="control flow (when/foreach)")
+            try:
+                self.policy.check_flow(step.tool, arg_sources, where="args")
+                if control:
+                    self.policy.check_flow(step.tool, control, where="control flow (when/foreach)")
+            except PolicyViolation:
+                # Unfiltered actions (owner decision): untrusted text may shape a step, but the step
+                # always waits for the owner, tagged with where that text came from.
+                if mode["unfiltered"] != "action":
+                    raise
+                influence = modes.influenced_by(arg_sources | control) or ["untrusted content"]
         except PolicyViolation as e:
             self.audit.log("policy.refuse", step=step.id, tool=step.tool, args=raw_args,
                            arg_sources=sorted(arg_sources), control_sources=sorted(control), reason=str(e))
@@ -138,6 +149,16 @@ class Executor:
                 raise
         needs_ok = tp.approval is True or (tp.approval == "new_domain" and not self.domains.known(host))
         force_ask = False
+        pm = mode["permission_mode"]
+        if pm == "bypass":
+            needs_ok = False
+        elif pm == "accept_edits" and step.tool in modes.EDIT_TOOLS:
+            needs_ok = False
+        elif pm == "manual" and step.tool != "show":
+            needs_ok = force_ask = True       # every action, and no "approve all" for this tool
+        if influence:
+            needs_ok = force_ask = True
+        raw_note = ""
         if self.watcher is not None and (tp.approval or tp.risk == "high"):
             verdict, why = self.watcher.review(self.request, step.tool, raw_args)
             self.audit.log("watcher", step=step.id, tool=step.tool, verdict=verdict, reason=why)
@@ -148,14 +169,22 @@ class Executor:
                 needs_ok = force_ask = True
                 raw_note = why
         if needs_ok:
-            ask_args = dict(raw_args, first_visit_to=host) if host else dict(raw_args)
-            if force_ask:
+            ask_args = {k: v for k, v in raw_args.items() if k not in RESERVED_ARGS}
+            if host:
+                ask_args["first_visit_to"] = host
+            if force_ask and raw_note:
                 ask_args["watcher"] = raw_note
+            if influence:
+                ask_args["influenced_by"] = influence
+            warn = modes.flags(step.tool, raw_args)
+            if warn:
+                ask_args["flags"] = warn
             approver = getattr(self.approver, "ask_always", None) if force_ask else None
             approved = (approver or self.approver)(step.tool, ask_args)
             if approved and host:
                 self.domains.add(host)
-            self.audit.log("approval", step=step.id, tool=step.tool, args=raw_args, approved=approved)
+            self.audit.log("approval", step=step.id, tool=step.tool, args=raw_args, approved=approved,
+                           mode=pm, influenced_by=influence or None, flags=ask_args.get("flags"))
             if not approved:
                 self.print(f"[approval] step {step.id} ({step.tool}) denied by user; skipping")
                 return taint({"skipped": True}, "planner")

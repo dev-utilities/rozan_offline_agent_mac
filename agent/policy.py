@@ -37,12 +37,18 @@ class ToolPolicy:
         return sources <= self.allow_sources
 
 
+def _fold(path: Path) -> str:
+    """Compare paths the way the Mac's disk does: APFS ignores case, and /System/Volumes/Data/Users/x is the
+    same folder as /Users/x (a firmlink)."""
+    s = str(path).lower().rstrip("/") or "/"
+    if s.startswith("/system/volumes/data/"):
+        s = s[len("/system/volumes/data"):]
+    return s
+
+
 def _is_under(path: Path, root: Path) -> bool:
-    try:
-        path.relative_to(root)
-        return True
-    except ValueError:
-        return False
+    p, r = _fold(path), _fold(root)
+    return p == r or p.startswith(r if r.endswith("/") else r + "/")
 
 
 def is_local_url(url: str) -> bool:
@@ -155,7 +161,8 @@ class Policy:
             if _is_under(path, denied):
                 raise PolicyViolation(f"path {path} is under denied path {denied}")
         for pattern in self.denied_globs:
-            if fnmatch.fnmatch(str(path), pattern) or fnmatch.fnmatch(path.name, pattern):
+            pat = pattern.lower()
+            if fnmatch.fnmatchcase(str(path).lower(), pat) or fnmatch.fnmatchcase(path.name.lower(), pat):
                 raise PolicyViolation(f"path {path} matches denied pattern {pattern!r}")
         return path
 
@@ -170,14 +177,26 @@ class Policy:
 
     def check_app(self, name: str, bundle_id: str = "") -> None:
         """Refuse desktop control of a never-touch app (terminals, password managers, the agent itself...)."""
+        from . import modes
         n, b = (name or "").lower(), (bundle_id or "").lower()
+
+        def hit(blocked: str) -> bool:
+            return blocked in (n, b) or (blocked.startswith("com.") and b.startswith(blocked))
+
+        if (any(n.startswith(x) for x in modes.NEVER_UNBLOCK_NAMES)
+                or any(b.startswith(x) for x in modes.NEVER_UNBLOCK_IDS)):
+            raise PolicyViolation(f"{name or bundle_id} is never controlled (password managers, security prompts, "
+                                  "scripting apps, the agent itself)")
         for blocked in self.desktop_blocked_apps:
-            if blocked in (n, b) or (blocked.startswith("com.") and b.startswith(blocked)):
+            if hit(blocked):
                 raise PolicyViolation(f"{name or bundle_id} is on the never-control list (desktop.blocked_apps)")
 
     def check_shell_program(self, program: str) -> None:
-        """Only allowlisted programs, by bare name or from the system bin folders (no lookalikes in ~)."""
-        if not self.shell_allowed_programs:
+        """Only allowlisted programs, by bare name or from the system bin folders (no lookalikes in ~).
+        Unfiltered actions may run other programs too (each command is shown and approved first), minus
+        check_unfiltered_command's hard list."""
+        from . import modes
+        if not self.shell_allowed_programs or modes.unfiltered_action():
             return
         name = os.path.basename(program)
         if "/" in program and not program.startswith(("/bin/", "/usr/bin/", "/usr/sbin/", "/sbin/")):
@@ -186,10 +205,84 @@ class Policy:
             raise PolicyViolation(f"program {name!r} is not in shell.allowed_programs")
 
     def check_shell(self, cmd: str) -> None:
-        low = cmd.lower()
+        """Deny patterns match the raw text and what actually runs (quotes removed, lower case), so
+        `r''m -rf ~` or `/usr/bin/CURL` cannot slip past them."""
+        from . import modes
+        low = cmd.lower() + "\n" + modes.canonical_command(cmd)
         for pat in self.shell_denied_patterns:
             if pat.lower() in low:
                 raise PolicyViolation(f"shell command matches denied pattern {pat!r}")
+        if modes.unfiltered_action():
+            self.check_unfiltered_command(cmd)
+
+    def check_unfiltered_command(self, cmd: str) -> None:
+        """Unfiltered action may run programs outside shell.allowed_programs (each command approved first),
+        but never: programs that reach secrets, drive other apps, or escalate (named anywhere in the command,
+        so `xargs security` or `timeout 5 osascript` are caught); programs that run other programs or inline
+        code; or paths into protected data, including folders that contain it (`tar ~`)."""
+        import re
+        import shlex
+        from . import modes
+        canon = modes.canonical_command(cmd)
+        named = set(re.findall(r"[a-z0-9_.+-]+", canon)) & modes.UNFILTERED_DENIED_PROGRAMS
+        if named:
+            raise PolicyViolation(f"{', '.join(sorted(named))} is never run by Rozan (secrets, other apps, or admin rights)")
+        try:
+            argv = shlex.split(cmd)
+        except ValueError:
+            raise PolicyViolation("command could not be parsed")
+        if not argv:
+            return
+        prog = os.path.basename(argv[0]).lower()
+        raw_args = argv[1:]
+        args = [a.lower() for a in raw_args]
+        if prog in modes.LAUNCHERS:
+            raise PolicyViolation(f"{prog} runs other programs; ask for the program itself")
+        if prog == "find" and set(args) & {"-exec", "-execdir", "-ok", "-okdir", "-delete"}:
+            raise PolicyViolation("find with -exec/-ok/-delete is not allowed; list first, then act on the results")
+        if prog == "git" and any(a == "-c" or a.startswith(("--exec", "--upload-pack", "--receive-pack", "-c", "--config-env"))
+                                 or "sshcommand" in a.lower() for a in raw_args):     # -C <dir> is fine
+            raise PolicyViolation("git options that run other programs are not allowed")
+        base = re.sub(r"[0-9.]+$", "", prog) or prog
+        flag = modes.INLINE_CODE.get(base, modes.INLINE_CODE.get(prog))
+        if flag is not None:
+            if flag == "":
+                raise PolicyViolation(f"{prog} runs code typed inline; run a script file the owner can read")
+            letter = flag[1]
+            for a in raw_args:
+                if re.fullmatch(rf"-[A-Za-z]*[{''.join(modes.INLINE_EXTRA.get(base, letter))}].*", a, re.I) \
+                        or a.split("=", 1)[0] in modes.INLINE_LONG or \
+                        (base in ("deno",) and a == "eval"):
+                    raise PolicyViolation(f"{prog} {a} (inline code) is not allowed; run a script file the owner can read")
+        for a, low in zip(raw_args, args):
+            # options that hand a command line to a shell (zip -TT, rsync -e, tar --use-compress-program=...)
+            opts = modes.COMMAND_OPTIONS.get(prog, ())
+            shorts = {o[1] for o in opts if len(o) == 2}
+            if low.split("=", 1)[0] in opts or (re.fullmatch(r"-[a-z]+", low) and set(low[1:]) & shorts):
+                raise PolicyViolation(f"{prog} {a.split('=', 1)[0]} runs another command; not allowed")
+            try:
+                inner = shlex.split(a.split("=", 1)[-1]) if " " in a else []
+            except ValueError:
+                inner = []
+            if inner and os.path.basename(inner[0]).lower() in modes.LAUNCHERS | set(modes.INLINE_CODE):
+                raise PolicyViolation(f"an argument of {prog} starts another program ({inner[0]}); not allowed")
+        home = Path.home().resolve()
+        for a in argv[1:]:
+            a = a.split("=", 1)[-1]
+            if not a or a.startswith("-"):
+                continue
+            path = Path(a).expanduser()
+            if not path.is_absolute():
+                if "/" not in a and not (self.shell_cwd / a).exists():
+                    continue                          # a plain word, not a file
+                path = self.shell_cwd / path
+            path = path.resolve()
+            # a folder that holds protected data (~, /Users, /) may only be listed, never read, copied or archived
+            inside = [str(d) for d in self.denied_paths if _is_under(d, path)]
+            if inside and prog not in modes.LISTING_PROGRAMS:
+                raise PolicyViolation(f"{path} contains protected data ({', '.join(inside)})")
+            if _is_under(path, home) and _fold(path) != _fold(home):
+                self.check_path(path)                 # the owner's files: readable roots and deny list
 
     # ---- network -----------------------------------------------------------------------------
     def effective_ollama_url(self) -> str:

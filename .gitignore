@@ -30,3 +30,6 @@ conversations/
 audit.jsonl
 *.pem
 dist/
+
+# Local research notes (machine-specific, not published)
+docs/research/

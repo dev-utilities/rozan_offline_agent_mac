@@ -33,7 +33,12 @@
     pendingShow: null,    // badge of the last show card, until its audit record names the sources
     audit: [],
     otherRuns: new Set(),
+    settings: null,       // this chat's {model, think, permission_mode, unfiltered}; null = the core has none
+    models: null,         // GET /models, or null when the core does not offer a picker
+    thinkingLevels: null,
+    convTitle: '',
   };
+  const DEFAULT_SETTINGS = { model: 'auto', think: 'off', permission_mode: 'auto', unfiltered: 'off' };
 
   // ---------- small helpers ----------------------------------------------------------------
   function el(tag, attrs = {}, ...children) {
@@ -41,7 +46,7 @@
     for (const [k, v] of Object.entries(attrs)) {
       if (k === 'class') n.className = v;
       else if (k === 'text') n.textContent = v;
-      else if (k.startsWith('data-') || k === 'title' || k === 'type' || k === 'id' || k === 'role' || k === 'aria-label') n.setAttribute(k, v);
+      else if (k.startsWith('data-') || k.startsWith('aria-') || k === 'title' || k === 'type' || k === 'id' || k === 'role') n.setAttribute(k, v);
       else n[k] = v;
     }
     for (const c of children) if (c != null) n.append(c);
@@ -164,10 +169,14 @@
   }
 
   // ---------- rendering: turns and plans ---------------------------------------------------
+  function setEmpty(empty) {
+    $('#empty').classList.toggle('hidden', !empty);
+    $('#view-chat').classList.toggle('is-empty', empty);
+  }
   function resetStream() {
     for (const n of Array.from(stream.children)) if (n.id !== 'empty') n.remove();
     state.turnEls.clear(); state.planTurn.clear(); state.runEls.clear(); state.pendingShow = null;
-    $('#empty').classList.remove('hidden');
+    setEmpty(true);
   }
 
   function countSteps(steps) {
@@ -176,8 +185,15 @@
     return n;
   }
 
-  function renderTurn(turn) {
-    $('#empty').classList.add('hidden');
+  function answerOf(turn) {
+    const a = turn.answer;
+    if (typeof a === 'string') return { text: a, unfiltered: !!turn.unfiltered };
+    if (a && typeof a === 'object') return { text: String(a.text || a.answer || ''), unfiltered: !!(a.unfiltered || turn.unfiltered) };
+    return null;
+  }
+
+  function renderTurn(turn, live = false) {
+    setEmpty(false);
     let root = state.turnEls.get(turn.id);
     if (!root) {
       root = el('section', { class: 'turn', 'data-turn-id': turn.id });
@@ -191,16 +207,31 @@
         el('div', { class: 'card-title', text: 'Could not make a plan' }),
         el('pre', { class: 'pre', text: turn.error })));
     }
-    if (turn.answer) {
-      root.append(botMsg(md(turn.answer)));
+    const ans = answerOf(turn);
+    if (ans && ans.text) {
+      const body = md(ans.text);
+      const msg = botMsg(body);
+      if (ans.unfiltered) msg.append(el('div', { class: 'msg-tags' }, el('span', { class: 'tag-unfiltered', text: 'Unfiltered', title: 'Answered by an unfiltered model' })));
+      root.append(msg);
+      if (live) reveal(body);
     } else if (turn.plan) {
       state.planTurn.set(turn.plan_id, turn.id);
-      root.append(turn.auto_run ? renderPlanMini(turn) : renderPlanCard(turn));
+      root.append(turn.auto_run && !turn.plan_only ? renderPlanMini(turn) : renderPlanCard(turn));
     }
     root.append(el('div', { class: 'runs' }));
     for (const run of turn.runs || []) {
       ensureRun({ id: run.id, plan_id: run.plan_id, status: run.status, error: run.error });
       for (const evt of run.events || []) renderEvent(evt, false);
+      // approvals still waiting (a reload mid-run): show them if the event log did not
+      for (const p of run.pending_approvals || []) {
+        if (p.choice_id) {          // a pending choice (ask.choose), not an approval
+          if (!stream.querySelector(`.card-choice[data-choice-id="${p.choice_id}"]`)) renderChoice(Object.assign({}, p, { run_id: run.id }));
+          continue;
+        }
+        if (!stream.querySelector(`.card-approval[data-approval-id="${p.id || p.approval_id}"]`)) {
+          renderApproval(Object.assign({}, p, { approval_id: p.id || p.approval_id, run_id: run.id }));
+        }
+      }
     }
     return root;
   }
@@ -209,7 +240,30 @@
   function iconEl(name, size = 16) { const s = el('span', { class: 'ic-wrap' }); s.innerHTML = window.icon(name, size); return s; }
 
   function botMsg(...children) {
-    return el('div', { class: 'msg-bot' }, el('span', { class: 'avatar' }, iconEl('rozan', 15)), el('div', { class: 'msg-bot-body' }, ...children));
+    return el('div', { class: 'msg-bot' }, el('div', { class: 'msg-bot-body' }, ...children));
+  }
+
+  // A short typing reveal for replies (the core does not stream yet). Only text nodes are touched,
+  // so the escaped markup from md() stays exactly as built.
+  const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function reveal(node) {
+    if (reducedMotion()) return;
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    const parts = [];
+    for (let t = walker.nextNode(); t; t = walker.nextNode()) { parts.push([t, t.data]); t.data = ''; }
+    const total = parts.reduce((n, [, d]) => n + d.length, 0);
+    if (!total) return;
+    const ms = Math.min(1400, 250 + total * 6);
+    const start = performance.now();
+    node.classList.add('reveal-caret');
+    const step = (now) => {
+      let budget = Math.ceil(total * Math.min(1, (now - start) / ms));
+      for (const [t, d] of parts) { const k = Math.min(d.length, budget); t.data = d.slice(0, k); budget -= k; }
+      if (now - start < ms) requestAnimationFrame(step);
+      else { for (const [t, d] of parts) t.data = d; node.classList.remove('reveal-caret'); }
+      scrollDown();
+    };
+    requestAnimationFrame(step);
   }
 
   // Minimal Markdown for replies: escaped first, so no HTML or links from any source can get through.
@@ -285,8 +339,9 @@
     const plan = turn.plan;
     const box = el('details', { class: 'plan-mini', 'data-plan-id': turn.plan_id });
     const n = countSteps(plan.steps);
-    box.append(el('summary', {}, iconEl('rozan', 13), el('span', { text: plan.goal || 'Plan' }),
-      el('span', { class: 'muted', text: ` · ${n} step${n === 1 ? '' : 's'}` })));
+    const chev = iconEl('chevron-right', 13); chev.classList.add('chev');
+    box.append(el('summary', {}, iconEl('list-checks', 14), el('span', { text: plan.goal || 'Plan' }),
+      el('span', { class: 'muted', text: `${n} step${n === 1 ? '' : 's'}` }), chev));
     box.append(stepList(plan.steps));
     if (turn.planned_by) box.append(el('div', { class: 'plan-meta muted', text: 'Planned by ' + turn.planned_by }));
     for (const note of turn.notes || []) box.append(el('div', { class: 'plan-note', text: note }));
@@ -297,9 +352,11 @@
   function renderPlanCard(turn) {
     const plan = turn.plan;
     const n = countSteps(plan.steps);
-    const card = el('div', { class: 'card card-plan', 'data-plan-id': turn.plan_id });
+    const planOnly = !!turn.plan_only;
+    const card = el('div', { class: 'card card-plan' + (planOnly ? ' card-plan-only' : ''), 'data-plan-id': turn.plan_id });
     card.append(el('div', { class: 'card-head' },
-      el('span', { class: 'card-title' }, iconEl('shield', 14), el('span', { text: 'Review before running' })),
+      el('span', { class: 'card-title' }, iconEl(planOnly ? 'list-checks' : 'shield', 14),
+        el('span', { text: planOnly ? 'Plan (Plan mode: nothing runs)' : 'Review before running' })),
       el('span', { class: 'muted', text: `${n} step${n === 1 ? '' : 's'}` })));
     card.append(el('div', { class: 'plan-goal', text: plan.goal || '(no goal)' }));
     card.append(stepList(plan.steps));
@@ -328,12 +385,13 @@
       card.append(el('div', { class: 'actions-row' }, toggleOnly), preOnly);
       return card;
     }
-    const exec = el('button', { class: 'btn btn-primary btn-exec', type: 'button', text: 'Run' });
-    const cancel = el('button', { class: 'btn btn-ghost btn-cancel-plan', type: 'button', text: 'Cancel' });
+    const exec = el('button', { class: 'btn btn-exec ' + (planOnly ? 'btn-outline' : 'btn-primary'), type: 'button', text: planOnly ? 'Run this plan' : 'Run' });
+    if (planOnly) exec.title = 'Run it once anyway; the chat stays in Plan mode';
+    const cancel = el('button', { class: 'btn btn-ghost btn-cancel-plan', type: 'button', text: planOnly ? 'Dismiss' : 'Cancel' });
     const actions = el('div', { class: 'actions-row' }, exec, cancel, toggle);
     exec.addEventListener('click', async () => {
       exec.disabled = true;
-      try { await api('POST', `/plan/${turn.plan_id}/run`); }
+      try { await api('POST', `/plan/${turn.plan_id}/run`, planOnly ? { override: true } : undefined); }
       catch (e) { toast(e.message); exec.disabled = false; }
     });
     cancel.addEventListener('click', () => {
@@ -350,6 +408,8 @@
     error: 'Error', cancelled: 'Stopped',
   };
 
+  // A run is one compact, collapsible block ("Ran 3 steps ›"); cards that need the owner
+  // (approvals, choices) and results stay visible below it.
   function ensureRun(info) {
     let r = state.runEls.get(info.id);
     if (r) return r;
@@ -357,27 +417,51 @@
     const host = turnId ? state.turnEls.get(turnId) : null;
     const root = el('div', { class: 'run', 'data-run-id': info.id });
     const status = el('span', { class: 'run-status' });
+    const count = el('span', { class: 'run-count' });
+    const icon = el('span', { class: 'run-ic' });
+    const chev = iconEl('chevron-right', 13); chev.classList.add('chev');
+    const toggle = el('button', { class: 'run-toggle', type: 'button', 'aria-expanded': 'false' }, icon, status, count, chev);
+    toggle.addEventListener('click', () => {
+      const open = root.classList.toggle('open');
+      toggle.setAttribute('aria-expanded', String(open));
+    });
     const stop = el('button', { class: 'btn btn-ghost btn-small btn-stop', type: 'button', text: 'Stop' });
     stop.addEventListener('click', async () => {
       stop.disabled = true;
       try { await api('POST', `/run/${info.id}/cancel`); }
       catch (e) { toast(e.message); stop.disabled = false; }
     });
-    const head = el('div', { class: 'run-head' }, el('span', { class: 'spinner' }), status, stop);
-    const events = el('div', { class: 'events' });
-    root.append(head, events);
+    const head = el('div', { class: 'run-head' }, toggle, stop);
+    const events = el('div', { class: 'events empty-log' });
+    const cards = el('div', { class: 'run-cards' });
+    root.append(head, events, cards);
     (host ? host.querySelector('.runs') : stream).append(root);
-    r = { root, head, events, status, stop, planId: info.plan_id };
+    r = { root, head, events, cards, status, count, icon, stop, planId: info.plan_id, state: null };
     state.runEls.set(info.id, r);
     setRunStatus(r, info.status || 'running', info.error);
     return r;
   }
 
+  function stepCount(r) { return r.events.querySelectorAll('.line:not(.line-log)').length; }
+  function updateRunLabel(r) {
+    const n = stepCount(r);
+    const st = r.state;
+    const steps = `${n} step${n === 1 ? '' : 's'}`;
+    r.count.textContent = st === 'done' ? `Ran ${steps}` : n ? `· ${steps}` : '';
+    r.events.classList.toggle('empty-log', !r.events.children.length);
+  }
+
   function setRunStatus(r, status, error) {
+    r.state = status;
     r.root.dataset.status = status;
     r.status.textContent = STATUS_LABEL[status] || status;
-    r.head.querySelector('.spinner').classList.toggle('hidden', status !== 'running');
+    r.status.classList.toggle('sr-only', status === 'done');   // "Ran 3 steps" says it
+    r.icon.replaceChildren(status === 'running' ? el('span', { class: 'spinner' })
+      : status === 'done' ? iconEl('circle-check', 14) : status === 'cancelled' ? iconEl('square', 12) : iconEl('circle-x', 14));
+    r.icon.className = 'run-ic ' + (status === 'done' ? 'run-ic-done' : status === 'running' || status === 'cancelled' ? '' : 'run-ic-bad');
     r.stop.classList.toggle('hidden', status !== 'running');
+    if (status === 'refused' || status === 'error') { r.root.classList.add('open'); r.head.querySelector('.run-toggle').setAttribute('aria-expanded', 'true'); }
+    updateRunLabel(r);
     if (status !== 'running') {
       const card = r.planId ? stream.querySelector(`.card-plan[data-plan-id="${r.planId}"]`) : null;
       const exec = card ? card.querySelector('.btn-exec') : null;
@@ -397,6 +481,7 @@
       n.addEventListener('click', () => pre.classList.toggle('hidden'));
     }
     r.events.append(n);
+    updateRunLabel(r);
     return n;
   }
 
@@ -422,11 +507,11 @@
         if (live) refreshChats();
         break;
       }
-      case 'approval.request': renderApproval(evt); break;
+      case 'approval.request': renderApproval(evt, live); break;
       case 'choice.request': renderChoice(evt); break;
       case 'choice.resolved': resolveChoiceCard(evt); break;
       case 'approval.resolved': resolveApprovalCard(evt); break;
-      case 'show': renderShow(evt); break;
+      case 'show': renderShow(evt, live); break;
       case 'audit': renderAudit(evt); break;
       case 'log': {
         // The executor also prints what it audits; keep only the lines that carry extra information.
@@ -482,7 +567,7 @@
     }
   }
 
-  function renderShow(evt) {
+  function renderShow(evt, live) {
     const r = runFor(evt.run_id);
     if (!r) return;
     const v = evt.value;
@@ -492,7 +577,8 @@
       typeof v === 'string' ? md(v)
         : (v && typeof v === 'object' && typeof v.answer === 'string') ? answerBlock(v)
         : el('pre', { class: 'pre', text: str(v) }));
-    r.events.append(card);
+    r.cards.append(card);
+    if (live) { card.classList.add('fade-in'); const b = card.querySelector('.md, .answer-text'); if (b) reveal(b); }
     state.pendingShow = badge;
   }
 
@@ -522,13 +608,19 @@
     }
   }
 
-  function renderApproval(evt) {
+  function renderApproval(evt, live) {
     const r = runFor(evt.run_id);
     if (!r) return;
-    const card = el('div', { class: 'card card-approval', 'data-approval-id': evt.approval_id });
+    const card = el('div', { class: 'card card-approval' + (live ? ' fade-in' : ''), 'data-approval-id': evt.approval_id });
     card.append(el('div', { class: 'card-head' },
-      el('span', { class: 'card-title', text: 'Approval needed' }),
+      el('span', { class: 'card-title' }, iconEl('hand', 14), el('span', { text: 'Approval needed' })),
       el('span', { class: 'badge badge-warn', text: evt.tool })));
+    card.append(el('div', { class: 'appr-tool' }, el('span', { class: 'muted', text: 'Rozan wants to run' }), el('code', { text: evt.tool })));
+    const tags = el('div', { class: 'appr-tags' });
+    const infl = Array.isArray(evt.influenced_by) ? evt.influenced_by.filter(Boolean) : [];
+    if (infl.length) tags.append(el('span', { class: 'tag-influence', text: 'Influenced by: ' + infl.join(', '), title: 'Untrusted content helped choose this step' }));
+    for (const f of Array.isArray(evt.flags) ? evt.flags : []) tags.append(el('span', { class: 'tag-flag' }, iconEl('triangle-alert', 12), el('span', { text: String(f) })));
+    if (tags.children.length) card.append(tags);
     const args = el('dl', { class: 'args' });
     for (const [k, v] of Object.entries(evt.args || {})) {
       args.append(el('dt', { text: k }), el('dd', {}, el('pre', { class: 'pre pre-args', text: str(v) })));
@@ -537,6 +629,8 @@
     const yes = el('button', { class: 'btn btn-primary', type: 'button', text: 'Approve', 'data-decision': 'yes' });
     const no = el('button', { class: 'btn btn-danger', type: 'button', text: 'Deny', 'data-decision': 'no' });
     const all = el('button', { class: 'btn btn-ghost', type: 'button', text: `Approve all ${evt.tool} this run`, 'data-decision': 'all' });
+    // Manual / Unfiltered steps always ask: no "approve all" for those
+    if (evt.approve_all === false) all.classList.add('hidden');
     const row = el('div', { class: 'actions-row' }, yes, no, all);
     for (const b of [yes, no, all]) {
       b.addEventListener('click', async () => {
@@ -546,7 +640,8 @@
       });
     }
     card.append(row);
-    r.events.append(card);
+    r.cards.append(card);
+    if (live) card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
 
   // The options usually come from a web page: shown as untrusted text, picked only by the owner.
@@ -574,7 +669,8 @@
     ok.addEventListener('click', () => send($$('input:checked', list).map((i) => i.value)));
     none.addEventListener('click', () => send([]));
     card.append(list, el('div', { class: 'actions-row' }, ok, none));
-    r.events.append(card);
+    r.cards.append(card);
+    card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
 
   function resolveChoiceCard(evt) {
@@ -597,6 +693,185 @@
     card.classList.add('card-resolved');
   }
 
+  // ---------- per-chat settings: model, thinking, permission mode ---------------------------
+  // Every part is optional: a core without /models or without chat settings just hides the chip.
+  const PERM_MODES = [
+    { id: 'manual', label: 'Manual', icon: 'hand', sub: 'Ask before every action' },
+    { id: 'auto', label: 'Auto', icon: 'zap', sub: 'Run unless risky (default)' },
+    { id: 'accept_edits', label: 'Accept edits', icon: 'pencil', sub: 'File changes run; shell and messages ask' },
+    { id: 'plan', label: 'Plan', icon: 'list-checks', sub: 'Show the plan, never run it' },
+    { id: 'bypass', label: 'Bypass', icon: 'shield-alert', sub: 'Run everything without asking', cls: 'danger' },
+  ];
+  const THINK_LABEL = { off: 'Thinking off', low: 'Think a little', high: 'Think hard' };
+  const THINK_SUB = { off: 'Fastest replies', low: 'A short reasoning pass first', high: 'Slower, more careful plans' };
+
+  async function loadModels() {
+    try {
+      const m = await api('GET', '/models');
+      state.models = Array.isArray(m && m.models) ? m.models : null;
+      state.thinkingLevels = Array.isArray(m && m.thinking_levels) && m.thinking_levels.length ? m.thinking_levels : null;
+    } catch (e) {
+      if (e.message === 'unauthorized') return;
+      state.models = null; state.thinkingLevels = null;
+    }
+    renderChips();
+  }
+
+  function applySettings(raw) {
+    state.settings = raw && typeof raw === 'object' ? Object.assign({}, DEFAULT_SETTINGS, raw) : null;
+    if (state.settings) state.settingsSupported = true;
+    renderChips();
+  }
+
+  function setChip(btn, label, iconName) {
+    btn.querySelector('.cchip-lbl').textContent = label;
+    const ic = btn.querySelector('.cchip-ic');
+    if (ic && iconName) ic.replaceChildren(iconEl(iconName, 14));
+  }
+
+  function renderChips() {
+    const st = state.settings;
+    const mChip = $('#chip-model'), tChip = $('#chip-think'), pChip = $('#chip-perm');
+    mChip.classList.toggle('hidden', !(st && state.models));
+    tChip.classList.toggle('hidden', !(st && state.thinkingLevels));
+    pChip.classList.toggle('hidden', !(st && st.permission_mode));
+    const unf = st ? st.unfiltered : 'off';
+    if (st) {
+      const mLabel = unf === 'answer' ? 'Unfiltered answers' : unf === 'action' ? 'Unfiltered actions' : st.model === 'auto' ? 'Auto' : st.model;
+      setChip(mChip, mLabel);
+      mChip.classList.toggle('is-warn', unf === 'answer' || unf === 'action');
+      mChip.title = 'Model: ' + (st.model === 'auto' ? 'Auto (recommended)' : st.model) + (unf !== 'off' ? ' · unfiltered' : '');
+      setChip(tChip, THINK_LABEL[st.think] || 'Thinking ' + st.think);
+      const locked = unf === 'action';
+      const mode = PERM_MODES.find((m) => m.id === (locked ? 'manual' : st.permission_mode)) || PERM_MODES[1];
+      setChip(pChip, mode.label, mode.icon);
+      pChip.disabled = locked;
+      pChip.title = locked ? 'Locked to Manual: Unfiltered actions ask before every step' : 'Permission mode: ' + mode.sub;
+      pChip.classList.toggle('is-danger', mode.id === 'bypass');
+      pChip.classList.toggle('is-plan', mode.id === 'plan');
+    }
+    $('#bypass-banner').classList.toggle('hidden', !(st && st.permission_mode === 'bypass' && unf !== 'action'));
+    const badge = $('#unfiltered-badge');
+    badge.classList.toggle('hidden', !(unf === 'answer' || unf === 'action'));
+    badge.textContent = unf === 'action' ? 'Unfiltered actions' : 'Unfiltered';
+  }
+
+  async function ensureConversation() {
+    if (state.conversationId) return state.conversationId;
+    const c = await api('POST', '/conversations');
+    adoptConversation(c.id);
+    refreshChats();
+    return c.id;
+  }
+
+  async function saveSettings(patch) {
+    try {
+      const cid = await ensureConversation();
+      const res = await api('POST', `/conversations/${cid}/settings`, patch);
+      applySettings((res && res.settings) || res);
+      return true;
+    } catch (e) {
+      if (e.message !== 'unauthorized') toast(e.message);
+      return false;
+    }
+  }
+
+  // A small dropdown anchored to a chip; opens upwards when there is no room below.
+  let menuAnchor = null;
+  function closeMenu() {
+    hide('#menu');
+    if (menuAnchor) menuAnchor.setAttribute('aria-expanded', 'false');
+    menuAnchor = null;
+  }
+  function openMenu(anchor, items) {
+    if (menuAnchor === anchor) { closeMenu(); return; }
+    closeMenu();
+    const m = $('#menu');
+    m.replaceChildren();
+    for (const it of items) {
+      if (it.sep) { m.append(el('div', { class: 'menu-sep' })); continue; }
+      if (it.header) { m.append(el('div', { class: 'menu-label', text: it.header })); continue; }
+      const title = el('span', { class: 'mo-title' }, el('span', { text: it.label }));
+      if (it.tag) title.append(el('span', { class: 'tag-unfiltered', text: it.tag }));
+      const b = el('button', { class: 'menu-opt' + (it.cls ? ' ' + it.cls : ''), type: 'button', role: 'menuitemradio' },
+        el('span', { class: 'mo-ic' }, it.icon ? iconEl(it.icon, 15) : ''),
+        el('span', { class: 'mo-main' }, title, it.sub ? el('span', { class: 'mo-sub', text: it.sub }) : ''),
+        el('span', { class: 'mo-check' }, it.checked ? iconEl('check', 15) : ''));
+      b.setAttribute('aria-checked', String(!!it.checked));
+      if (it.value) b.dataset.value = it.value;
+      b.disabled = !!it.disabled;
+      b.addEventListener('click', () => { closeMenu(); it.onClick && it.onClick(); });
+      m.append(b);
+    }
+    m.classList.remove('hidden');
+    menuAnchor = anchor;
+    anchor.setAttribute('aria-expanded', 'true');
+    const a = anchor.getBoundingClientRect();
+    const h = m.offsetHeight, w = m.offsetWidth;
+    const left = Math.max(8, Math.min(a.left, window.innerWidth - w - 8));
+    const top = a.top - h - 6 >= 8 ? a.top - h - 6 : Math.min(a.bottom + 6, window.innerHeight - h - 8);
+    m.style.left = left + 'px';
+    m.style.top = Math.max(8, top) + 'px';
+    const first = m.querySelector('.menu-opt:not(:disabled)');
+    if (first) first.focus({ preventScroll: true });
+  }
+
+  function modelMenu() {
+    const st = state.settings || DEFAULT_SETTINGS;
+    const filtered = st.unfiltered === 'off';
+    const items = [{ header: 'Model' },
+      { label: 'Auto (recommended)', sub: 'Picks a model that fits in free memory', icon: 'sparkles', value: 'auto',
+        checked: filtered && st.model === 'auto', onClick: () => saveSettings({ model: 'auto', unfiltered: 'off' }) }];
+    for (const mo of state.models || []) {
+      const size = typeof mo.size_gb === 'number' ? `${mo.size_gb.toFixed(1)} GB` : '';
+      items.push({ label: mo.name, value: mo.name, icon: 'box', tag: mo.unfiltered ? 'Unfiltered' : '',
+        sub: mo.fits === false ? `${size ? size + ' · ' : ''}not enough free memory` : size,
+        disabled: mo.fits === false, checked: filtered && st.model === mo.name, onClick: () => saveSettings({ model: mo.name,
+          unfiltered: mo.unfiltered ? (filtered ? 'answer' : st.unfiltered) : 'off' }) });
+    }
+    items.push({ sep: true }, { header: 'Unfiltered' },
+      { label: 'Unfiltered answers', sub: 'Text only, no tools', icon: 'flame', cls: 'warn', value: 'answer',
+        checked: st.unfiltered === 'answer', onClick: () => saveSettings({ unfiltered: 'answer' }) },
+      { label: 'Unfiltered actions', sub: 'Every step needs your approval', icon: 'flame', cls: 'warn', value: 'action',
+        checked: st.unfiltered === 'action', onClick: () => saveSettings({ unfiltered: 'action' }) });
+    if (!filtered) items.push({ label: 'Back to normal', sub: 'Turn unfiltered off', icon: 'shield', value: 'off', onClick: () => saveSettings({ unfiltered: 'off', model: 'auto' }) });
+    return items;
+  }
+  function thinkMenu() {
+    const st = state.settings || DEFAULT_SETTINGS;
+    return [{ header: 'Thinking' }].concat((state.thinkingLevels || []).map((lv) => ({
+      label: THINK_LABEL[lv] || lv, sub: THINK_SUB[lv] || '', icon: 'lightbulb', value: lv, checked: st.think === lv,
+      onClick: () => saveSettings({ think: lv }),
+    })));
+  }
+  function permMenu() {
+    const st = state.settings || DEFAULT_SETTINGS;
+    return [{ header: 'Permission mode' }].concat(PERM_MODES.map((m) => ({
+      label: m.label, sub: m.sub, icon: m.icon, cls: m.cls, value: m.id, checked: st.permission_mode === m.id,
+      onClick: () => (m.id === 'bypass' ? openBypass() : saveSettings({ permission_mode: m.id })),
+    })));
+  }
+
+  function openBypass() {
+    const inp = $('#bypass-input');
+    inp.value = '';
+    $('#bypass-ok').disabled = true;
+    show('#bypass-dialog');
+    inp.focus();
+  }
+  function closeBypass() { hide('#bypass-dialog'); input.focus(); }
+  async function confirmBypass() {
+    if ($('#bypass-input').value !== 'BYPASS') return;
+    $('#bypass-ok').disabled = true;
+    if (await saveSettings({ permission_mode: 'bypass', confirm: 'BYPASS' })) closeBypass();
+    else $('#bypass-ok').disabled = false;
+  }
+
+  function setSidebarCollapsed(on) {
+    document.body.classList.toggle('side-collapsed', on);
+    try { localStorage.setItem('rozan_side_collapsed', on ? '1' : ''); } catch (e) { /* private mode */ }
+  }
+
   // ---------- conversations ----------------------------------------------------------------
   async function pickConversation() {
     const saved = load('agent_conversation');
@@ -608,11 +883,18 @@
     return (await api('POST', '/conversations')).id;
   }
 
+  function setTitle(t) {
+    state.convTitle = t || '';
+    $('#chat-title').textContent = state.convTitle && state.convTitle !== 'New chat' ? state.convTitle : '';
+  }
+
   async function loadConversation() {
-    if (!state.conversationId) { resetStream(); return; }
+    if (!state.conversationId) { resetStream(); setTitle(''); return; }
     const conv = await api('GET', `/conversations/${state.conversationId}`);
     resetStream();
     showMode(conv.mode);
+    applySettings(conv.settings);
+    if (conv.title) setTitle(conv.title);
     for (const turn of conv.turns) renderTurn(turn);
     scrollDown(true);
     markActiveChat();
@@ -642,7 +924,9 @@
         state.conversationId = c.id;
         store('agent_conversation', mode === 'incognito' ? null : c.id);
         resetStream();
+        setTitle('');
         showMode(mode);
+        applySettings(c.settings || (state.settingsSupported ? DEFAULT_SETTINGS : null));
         showView('chat');
         refreshChats();
       } catch (e) { toast(e.message); }
@@ -652,11 +936,13 @@
     state.conversationId = null;
     store('agent_conversation', null);
     resetStream();
+    setTitle('');
+    if (state.settingsSupported) applySettings(DEFAULT_SETTINGS);
     showView('chat');
     input.focus();
     try {
       const c = await api('POST', '/conversations');
-      if (state.conversationId === null) adoptConversation(c.id);
+      if (state.conversationId === null) { adoptConversation(c.id); if (c.settings) applySettings(c.settings); }
       refreshChats();
     } catch (e) { toast(e.message); }
   }
@@ -677,6 +963,7 @@
         state.conversationId = null;
         store('agent_conversation', null);
         resetStream();
+        setTitle('');
       }
       await refreshChats();
     } catch (e) { toast(e.message); }
@@ -698,16 +985,22 @@
       more.append(el('li', { class: 'muted', text: 'No chats yet' }));
     }
     for (const c of list) {
-      const title = (c.mode === 'incognito' ? '🕶 ' : c.mode === 'isolated' ? '◌ ' : '') + (c.title || 'New chat');
+      const title = c.title || 'New chat';
+      if (c.id === state.conversationId) setTitle(title);
+      const modeIc = c.mode === 'incognito' ? 'eye-off' : c.mode === 'isolated' ? 'shield' : null;
+      const tspan = el('span', { class: 'chat-title' });
+      if (modeIc) { const t = iconEl(modeIc, 12); t.classList.add('chat-tag'); t.title = c.mode; tspan.append(t); }
+      tspan.append(title);
+      if (c.settings && c.settings.unfiltered && c.settings.unfiltered !== 'off') { const t = iconEl('flame', 12); t.classList.add('chat-tag'); t.title = 'unfiltered'; tspan.prepend(t); }
       const open = el('button', { class: 'chat-item', type: 'button', 'data-cid': c.id },
-        el('span', { class: 'chat-title', text: title }),
+        tspan,
         el('span', { class: 'muted', text: `${when(c.updated || c.created)} · ${c.turns} turn${c.turns === 1 ? '' : 's'}` }));
       open.addEventListener('click', () => switchConversation(c.id));
       const del = el('button', { class: 'chat-del', type: 'button', 'aria-label': 'Delete chat', title: 'Delete chat' }, iconEl('trash-2', 13));
       del.addEventListener('click', (e) => { e.stopPropagation(); deleteConversation(c.id, title); });
       side.append(el('li', {}, open, del));
       const item = el('button', { class: 'list-item', type: 'button', 'data-cid': c.id },
-        el('span', { class: 'list-title', text: title }),
+        el('span', { class: 'list-title', text: (c.mode === 'incognito' ? 'Incognito · ' : c.mode === 'isolated' ? 'Isolated · ' : '') + title }),
         el('span', { class: 'muted', text: when(c.updated || c.created) }));
       item.addEventListener('click', () => switchConversation(c.id));
       more.append(el('li', {}, item));
@@ -745,7 +1038,7 @@
     try {
       const res = await api('POST', `/examples/${name}/load`, { conversation_id: state.conversationId });
       adoptConversation(res.conversation_id);
-      $('#empty').classList.add('hidden');
+      setEmpty(false);
       renderTurn(res.turn);
       scrollDown(true);
       refreshChats();
@@ -755,7 +1048,7 @@
   // ---------- composer ---------------------------------------------------------------------
   function autosize() {
     input.style.height = 'auto';
-    input.style.height = Math.min(input.scrollHeight, 140) + 'px';
+    input.style.height = Math.min(input.scrollHeight, 220) + 'px';
   }
   function setComposer(enabled) {
     input.disabled = !enabled;
@@ -767,10 +1060,11 @@
     if (!text || state.planning || state.paused) return;
     state.planning = true;
     input.value = ''; autosize(); setComposer(false);
-    $('#empty').classList.add('hidden');
+    setEmpty(false);
     const ph = el('section', { class: 'turn turn-pending' },
       el('div', { class: 'msg-user', text }),
-      el('div', { class: 'planning' }, el('span', { class: 'typing' }, el('i'), el('i'), el('i')), el('span', { text: 'Thinking…' })));
+      el('div', { class: 'planning' }, el('span', { class: 'typing' }, el('i'), el('i'), el('i')),
+        el('span', { text: state.settings && state.settings.permission_mode === 'plan' ? 'Planning…' : 'Thinking…' })));
     stream.append(ph);
     scrollDown(true);
     try {
@@ -787,10 +1081,10 @@
       }
       adoptConversation(res.conversation_id);
       ph.remove();
-      renderTurn(res.turn);
+      renderTurn(res.turn, true);
       scrollDown(true);
       refreshChats();
-      if (res.turn.auto_run && res.turn.plan_id) {
+      if (res.turn.auto_run && !res.turn.plan_only && res.turn.plan_id) {
         // reads and shows only: no Execute press needed; risky steps inside still ask
         api('POST', `/plan/${res.turn.plan_id}/run`).catch((e) => toast(e.message));
       }
@@ -1067,11 +1361,39 @@
     $('#audit-filter').addEventListener('input', renderAuditRows);
     $('#audit-event').addEventListener('change', renderAuditRows);
     for (const b of $$('[data-close]')) b.addEventListener('click', () => hide('#' + b.dataset.close));
-    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { hide('#more'); if (state.view !== 'chat' && !wide()) showView('chat'); } });
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      if (!$('#bypass-dialog').classList.contains('hidden')) { closeBypass(); return; }
+      if (menuAnchor) { const a = menuAnchor; closeMenu(); a.focus(); return; }
+      hide('#more');
+      if (state.view !== 'chat' && !wide()) showView('chat');
+    });
     document.addEventListener('click', (e) => {
       const m = $('#more');
       if (!m.classList.contains('hidden') && !m.contains(e.target) && !$('#btn-more').contains(e.target)) hide('#more');
+      if (menuAnchor && !$('#menu').contains(e.target) && !menuAnchor.contains(e.target)) closeMenu();
     });
+    window.addEventListener('resize', closeMenu);
+    $('#chip-model').addEventListener('click', (e) => openMenu(e.currentTarget, modelMenu()));
+    $('#chip-think').addEventListener('click', (e) => openMenu(e.currentTarget, thinkMenu()));
+    $('#chip-perm').addEventListener('click', (e) => openMenu(e.currentTarget, permMenu()));
+    $('#menu').addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      e.preventDefault();
+      const opts = $$('.menu-opt:not(:disabled)', $('#menu'));
+      const i = opts.indexOf(document.activeElement);
+      const next = opts[(i + (e.key === 'ArrowDown' ? 1 : -1) + opts.length) % opts.length];
+      if (next) next.focus();
+    });
+    $('#bypass-input').addEventListener('input', () => { $('#bypass-ok').disabled = $('#bypass-input').value !== 'BYPASS'; });
+    $('#bypass-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); confirmBypass(); } });
+    $('#bypass-ok').addEventListener('click', confirmBypass);
+    $('#bypass-cancel').addEventListener('click', closeBypass);
+    $('#bypass-dialog').addEventListener('click', (e) => { if (e.target === e.currentTarget) closeBypass(); });
+    $('#btn-bypass-off').addEventListener('click', () => saveSettings({ permission_mode: 'auto' }));
+    $('#side-collapse').addEventListener('click', () => setSidebarCollapsed(true));
+    $('#side-open').addEventListener('click', () => setSidebarCollapsed(false));
+    try { if (localStorage.getItem('rozan_side_collapsed')) document.body.classList.add('side-collapsed'); } catch (e) { /* private mode */ }
     window.matchMedia('(min-width: 720px)').addEventListener('change', () => showView(state.view));
     $('#token-form').addEventListener('submit', (e) => {
       e.preventDefault();
@@ -1110,6 +1432,7 @@
       state.conversationId = await pickConversation();
       store('agent_conversation', state.conversationId);
       refreshActions();
+      loadModels();
       connect();
       input.focus();
     } catch (e) {

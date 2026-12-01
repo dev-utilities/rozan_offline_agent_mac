@@ -21,7 +21,8 @@ class OllamaLLM:
 
     def __init__(self, model: str, url: str | None = None, timeout_s: float = 300,
                  num_ctx: int = int(os.environ.get("AGENT_NUM_CTX", "8192")),
-                 keep_alive: str = os.environ.get("AGENT_KEEP_ALIVE", "5m"), num_predict: int = 2048):
+                 keep_alive: str = os.environ.get("AGENT_KEEP_ALIVE", "5m"), num_predict: int = 2048,
+                 think=None):
         # num_ctx drives the KV cache: 16K context roughly adds 2-3 GB to an 8B model. 8K fits this
         # agent's prompts. num_predict caps the reply so a rambling model cannot run for hours.
         self.model = model
@@ -30,6 +31,7 @@ class OllamaLLM:
         self.num_ctx = num_ctx
         self.keep_alive = keep_alive
         self.num_predict = num_predict
+        self.think = think       # None: AGENT_THINK env (default off); else what Ollama's `think` takes
 
     def complete_json(self, system: str, user: str) -> str:
         payload = {
@@ -38,7 +40,7 @@ class OllamaLLM:
             "format": "json",
             "keep_alive": self.keep_alive,
             # Hidden "thinking" makes small models slow and memory-hungry for no gain on JSON-only answers.
-            "think": os.environ.get("AGENT_THINK", "false").lower() == "true",
+            "think": self._think(),
             "options": {"temperature": 0, "num_ctx": self.num_ctx, "num_predict": self.num_predict},
             "messages": [
                 {"role": "system", "content": system},
@@ -55,6 +57,18 @@ class OllamaLLM:
                 raise
             data = self._post(payload)
         return data["message"]["content"]
+
+    def _think(self):
+        if self.think is not None:
+            return self.think
+        return os.environ.get("AGENT_THINK", "false").lower() == "true"
+
+    def complete_text(self, system: str, user: str, num_predict: int = 1200) -> str:
+        """A plain-text reply (no JSON mode). Used only for text answers that never drive tools."""
+        payload = {"model": self.model, "stream": False, "keep_alive": self.keep_alive, "think": self._think(),
+                   "options": {"temperature": 0.3, "num_ctx": self.num_ctx, "num_predict": num_predict},
+                   "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+        return self._post(payload)["message"]["content"].strip()
 
     def _post(self, payload: dict) -> dict:
         with httpx.Client(timeout=httpx.Timeout(self.timeout_s, read=self.timeout_s)) as client:

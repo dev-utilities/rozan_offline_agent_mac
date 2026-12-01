@@ -57,14 +57,15 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from . import modes
 from .approval import AsyncApprover
 from .audit import AUDIT_PATH, Audit, verify as verify_audit
 from .bridge import get_bridge
 from .domains import KnownDomains
 from .broker import SECRETS_PATH
 from .executor import ExecutionError, Executor
-from .llm import LLM, PLANNER_MODEL, READER_MODEL, OllamaLLM
-from .models import LowMemory, ModelManager, StrongUnavailable, strong_from_config
+from .llm import LLM, PLANNER_MODEL, READER_MODEL, OllamaLLM, unload
+from .models import LowMemory, ModelManager, StrongUnavailable, _free_gb, strong_from_config
 from .watcher import Watcher
 from .vault import Vault, VaultError
 from .scope import Scoper, ScopeError, TaskScope, out_of_scope, plan_tools
@@ -139,6 +140,9 @@ class Turn:
     careful_reader: bool = False               # read untrusted content with the careful model at run time
     notes: List[str] = field(default_factory=list)
     answer: Optional[str] = None               # a direct reply written by the planner (no tools, nothing to run)
+    unfiltered: bool = False                   # answer/plan written by the unfiltered (abliterated) model
+    plan_only: bool = False                    # Plan mode: shown, never run unless the owner presses Run
+    settings: Optional[Dict[str, str]] = None  # the chat settings this turn was made with
 
 
 CHAT_MODES = ("normal", "isolated", "incognito")
@@ -152,6 +156,7 @@ class Conversation:
     turns: List[Turn] = field(default_factory=list)
     mode: str = "normal"       # normal: uses memory · isolated: no memory · incognito: no memory, never saved,
                                # permanently deleted after inactivity
+    settings: Dict[str, str] = field(default_factory=lambda: dict(modes.DEFAULTS))   # model/think/permission/unfiltered
 
     def title(self) -> str:
         for t in self.turns:
@@ -173,6 +178,7 @@ class Run:
     events: List[dict] = field(default_factory=list)
     approver: Optional[AsyncApprover] = None
     cancel: threading.Event = field(default_factory=threading.Event)
+    settings: Dict[str, str] = field(default_factory=lambda: dict(modes.DEFAULTS))   # fixed when the run starts
 
     def pending(self) -> List[dict]:
         return self.approver.pending() if (self.approver and self.status == "running") else []
@@ -224,7 +230,7 @@ class ConversationStore:
             return
         data = {
             "version": 1, "id": conv.id, "created": conv.created, "updated": conv.updated, "title": conv.title(),
-            "mode": conv.mode,
+            "mode": conv.mode, "settings": conv.settings,
             "turns": [asdict(t) for t in conv.turns],
             "runs": {rid: runs[rid].to_dict() for t in conv.turns for rid in t.run_ids if rid in runs},
         }
@@ -255,7 +261,8 @@ class ConversationStore:
                 with open(p, "r", encoding="utf-8") as f:
                     d = json.load(f)
                 conv = Conversation(id=d["id"], created=d.get("created", 0.0), updated=d.get("updated", 0.0),
-                                    turns=[Turn(**t) for t in d.get("turns", [])], mode=d.get("mode", "normal"))
+                                    turns=[Turn(**t) for t in d.get("turns", [])], mode=d.get("mode", "normal"),
+                                    settings=modes.normalize(d.get("settings"), loaded=True))
                 for rid, rd in (d.get("runs") or {}).items():
                     runs[rid] = Run.from_dict(rd)
                 convs[conv.id] = conv
@@ -303,6 +310,11 @@ class AgentService:
         from .memory import top_apps as _top_apps
         self.top_apps_reader = _top_apps
         self.browser_ready: Callable[[], bool] = lambda: True    # the real service checks the Chrome bridge
+        # Installed models [{"name", "size_gb"}] and a client factory (name, think) -> LLM; the real service
+        # asks Ollama. Empty/None means only the configured planner is available.
+        self.model_lister: Callable[[], List[dict]] = lambda: []
+        self.ollama_url: Optional[str] = None
+        self.llm_factory: Optional[Callable[[str, Any], LLM]] = None
         self.approval_timeout_s = approval_timeout_s
         self.model_names = {"planner": planner_model, "reader": reader_model}
         self.started = time.time()
@@ -523,7 +535,7 @@ class AgentService:
 
     def conversation_list(self) -> List[dict]:
         return [{"id": c.id, "created": c.created, "updated": c.updated, "title": c.title(), "turns": len(c.turns),
-                 "mode": c.mode}
+                 "mode": c.mode, "settings": modes.normalize(c.settings)}
                 for c in sorted(self.conversations.values(), key=lambda c: c.updated or c.created, reverse=True)]
 
     def turn_view(self, t: Turn) -> dict:
@@ -537,7 +549,9 @@ class AgentService:
         if t.plan_id in self.plans:
             missing = self.missing_tools(self.plans[t.plan_id][0])
             d["unavailable"] = unavailable_message(missing) if missing else None
-            d["auto_run"] = not missing and self.auto_runnable(self.plans[t.plan_id][0])
+            st = self.run_settings(t.plan_id)
+            d["auto_run"] = (not missing and not t.plan_only and st["permission_mode"] != "plan"
+                             and self.auto_runnable(self.plans[t.plan_id][0], st))
         return d
 
     def note_permission_error(self, error: str) -> None:
@@ -545,11 +559,20 @@ class AgentService:
         if "Accessibility permission" in (error or ""):
             self.permission_needed = "accessibility"
 
-    def auto_runnable(self, plan: Plan) -> bool:
+    def auto_runnable(self, plan: Plan, settings: Optional[Dict[str, str]] = None) -> bool:
         """Plans that only read, look things up or show results run without an Execute press. Anything
         that needs approval (shell, send, click, type, trash, write) or is high-risk waits for the owner;
-        and inside a run each such step still asks again, showing its exact arguments."""
+        and inside a run each such step still asks again, showing its exact arguments.
+        Bypass starts every plan; Accept edits also starts plans whose only asking steps are file writes;
+        Manual and Unfiltered actions start read-only plans too, but every step then asks."""
+        st = modes.normalize(settings)
+        if st["permission_mode"] == "plan":
+            return False
+        if st["permission_mode"] == "bypass":
+            return True
         for name in plan_tools(plan):
+            if st["permission_mode"] == "accept_edits" and name in modes.EDIT_TOOLS:
+                continue
             tp = self.policy.tools.get(name)
             if tp is None or tp.risk == "high" or tp.approval not in (False, "new_domain"):
                 return False
@@ -562,7 +585,7 @@ class AgentService:
             d["runs"] = [self.runs[r].summary() | {"events": list(self.runs[r].events)} for r in t.run_ids if r in self.runs]
             turns.append(d)
         return {"id": c.id, "created": c.created, "updated": c.updated, "title": c.title(), "turns": turns,
-                "mode": c.mode}
+                "mode": c.mode, "settings": modes.normalize(c.settings)}
 
     # ---- planning ---------------------------------------------------------------------------------
     def _model_view(self) -> dict:
@@ -659,11 +682,14 @@ class AgentService:
         return head + "\n\nDetails: " + " ".join(d.rstrip(".") + "." for d in details)
 
     @staticmethod
-    def _history(conv: Conversation) -> List[tuple]:
+    def _history(conv: Conversation, include_unfiltered: bool = False) -> List[tuple]:
         """Earlier turns for context: what the owner typed, and what the planner itself replied. Never
-        anything a tool produced (web pages, mail, files), so no untrusted text reaches the planner."""
+        anything a tool produced (web pages, mail, files), so no untrusted text reaches the planner.
+        Unfiltered replies stay out of the normal planner's context."""
         out = []
         for t in conv.turns[-6:]:
+            if t.unfiltered and not include_unfiltered:
+                continue
             if t.answer:
                 reply = t.answer
             elif t.plan:
@@ -683,13 +709,30 @@ class AgentService:
             pass
 
     def _make_plan(self, turn: Turn, message: str, prefs: Optional[List[str]] = None,
-                   history: Optional[List[tuple]] = None) -> Optional[Plan]:
-        """Scope -> fast plan -> (rules say so) careful plan. Fills turn fields; returns the plan or None."""
+                   history: Optional[List[tuple]] = None, llm: Optional[LLM] = None,
+                   llm_name: Optional[str] = None) -> Optional[Plan]:
+        """Scope -> fast plan -> (rules say so) careful plan. Fills turn fields; returns the plan or None.
+        With `llm` (a model the owner picked), that model scopes and plans, with no careful second pass."""
         scope: Optional[TaskScope] = None
-        if self.scoper is not None:
-            scope = self.scoper.scope(message, history_block(history))   # the owner's words + planner replies only
+        scoper = Scoper(llm) if (llm is not None and self.scoper is not None) else self.scoper
+        if scoper is not None:
+            scope = scoper.scope(message, history_block(history))   # the owner's words + planner replies only
             turn.scope, turn.scope_text, turn.open_ended = list(scope.capabilities), scope.describe(), scope.open_ended
-        plan, problem = self._try_plan(self.planner, message, scope, prefs, history)
+        if llm is not None:
+            plan, problem = self._try_plan(Planner(llm, self.catalog), message, scope, prefs, history)
+            turn.planned_by = llm_name
+            if plan is None:
+                turn.error = self._explain_failure(problem)
+            elif self.models is not None and self.models.strong_backend is not None:
+                turn.notes.append(f"Planned by {llm_name}, which you picked, so the careful second pass was skipped. "
+                                  "Review the plan closely.")
+            return plan
+        planner = self.planner
+        think = modes.settings()["think"]
+        if think != "off" and self.llm_factory is not None:
+            name = self.model_names["planner"]
+            planner = Planner(self.llm_factory(name, modes.think_value(think, name), keep_alive=None), self.catalog)
+        plan, problem = self._try_plan(planner, message, scope, prefs, history)
         turn.planned_by = self.model_names["planner"]
 
         reasons: List[str] = []
@@ -731,6 +774,90 @@ class AgentService:
         turn.careful_reader = bool(re_has_quarantine(careful_plan))
         return careful_plan
 
+    # ---- per-chat models ----------------------------------------------------------------------------
+    def list_models(self) -> List[dict]:
+        """Installed models, whether they fit in free memory now, and which are unfiltered."""
+        try:
+            installed = self.model_lister()
+        except Exception:
+            installed = []
+        free = self._free_gb()
+        loaded = self.model_names.get("planner")
+        out = []
+        for m in installed:
+            size = float(m.get("size_gb") or 0)
+            # the default model is usually loaded already, and is unloaded before another one loads
+            fits = m["name"] == loaded or free + self._loaded_gb(installed) >= size * 1.2 + 1.5
+            out.append({"name": m["name"], "size_gb": round(size, 1), "fits": bool(fits),
+                        "unfiltered": modes.is_unfiltered_model(m["name"])})
+        return out
+
+    def _free_gb(self) -> float:
+        return self.models.free_gb() if self.models is not None else _free_gb()
+
+    def _loaded_gb(self, installed: List[dict]) -> float:
+        name = self.model_names.get("planner")
+        return next((float(m.get("size_gb") or 0) for m in installed if m["name"] == name), 0.0)
+
+    def update_settings(self, conversation_id: str, change: dict) -> Dict[str, str]:
+        conv = self.conversations[conversation_id]
+        names = [m["name"] for m in self.list_models()] if change.get("model") not in (None, "auto") else None
+        conv.settings = modes.apply(conv.settings, change, names)
+        conv.updated = time.time()
+        self._save(conv)
+        try:
+            Audit(self.audit_path).log("settings", conversation=conv.id, settings=conv.settings)
+        except Exception:
+            pass
+        return dict(conv.settings)
+
+    def _chosen_llm(self, st: Dict[str, str]) -> tuple:
+        """(LLM, name) for the owner's pick, or (None, None) for Auto. Unfiltered actions use an
+        unfiltered model. Checks free memory first and unloads the default model to make room."""
+        name = st["model"]
+        if st["unfiltered"] == "action" and not modes.is_unfiltered_model(name):
+            name = self._unfiltered_model_name()
+        if name == "auto" or self.llm_factory is None:
+            return None, None          # the default model and its careful second pass (thinking: see _make_plan)
+        if name != self.model_names.get("planner"):
+            info = next((m for m in self.list_models() if m["name"] == name), None)
+            if info is None:
+                raise modes.SettingsError(f"model {name!r} is not installed")
+            if not info["fits"]:
+                installed = self.model_lister()
+                have = self._free_gb() + self._loaded_gb(installed)
+                raise LowMemory(have, info["size_gb"] * 1.2 + 1.5, what=name)
+            if self.current_run is not None:
+                raise modes.SettingsError("a plan is running with the default model; switch models when it ends")
+            # one model in memory at a time: the default one (also the reader) makes room
+            unload(self.model_names["planner"], url=self.ollama_url)
+        return self.llm_factory(name, modes.think_value(st["think"], name)), name
+
+    def _unfiltered_model_name(self) -> str:
+        for m in self.list_models():
+            if m["unfiltered"]:
+                return m["name"]
+        raise modes.SettingsError("no unfiltered model is installed "
+                                  "(ollama pull huihui_ai/qwen3.5-abliterated:4B-q4_K)")
+
+    def _unfiltered_answer(self, conv: Conversation, message: str, st: Dict[str, str]) -> str:
+        """Text-only reply from the unfiltered model: no plan, no tools, and only the owner's own words
+        (plus earlier replies) as input, never web, mail or file content."""
+        name = st["model"] if modes.is_unfiltered_model(st["model"]) else self._unfiltered_model_name()
+        llm, name = self._chosen_llm(dict(st, model=name, unfiltered="off"))
+        if llm is None or not hasattr(llm, "complete_text"):
+            raise modes.SettingsError("Unfiltered answers need a local Ollama model")
+        system = ("You are Rozan in Unfiltered answer mode, a private assistant on the owner's own Mac. "
+                  "Answer the owner's question directly and completely in plain text or markdown. "
+                  "You cannot run tools, open files or browse; if the task needs that, say what to do.")
+        hist = history_block(self._history(conv, include_unfiltered=True))
+        try:
+            text = llm.complete_text(system, (hist + "\n\n" if hist else "") + message)
+        finally:
+            if name != self.model_names.get("planner"):
+                unload(name, url=self.ollama_url)
+        return text or "(no answer)"
+
     def plan_request(self, conversation_id: str, message: str) -> Turn:
         """Blocking (calls the planner model); run it off the event loop.
 
@@ -741,11 +868,29 @@ class AgentService:
             raise RuntimeError("agent is paused")
         conv = self.conversations[conversation_id]
         turn = Turn(id=uuid.uuid4().hex[:12], kind="chat", request=message, created=time.time())
+        st = modes.normalize(conv.settings)
+        turn.settings = dict(st)
         self._planning += 1
         self._emit_state()
+        token = modes.current.set(st)
         try:
-            plan = self._make_plan(turn, message, self._prefs_for(conv, turn), self._history(conv))
-            answer = direct_answer(plan) if plan is not None else None
+            if st["unfiltered"] == "answer":
+                turn.answer = self._unfiltered_answer(conv, message, st)
+                turn.unfiltered = True
+                self._audit_answer(turn)
+                self.last_error = None
+                plan = answer = None
+            else:
+                llm, name = self._chosen_llm(st)
+                turn.unfiltered = st["unfiltered"] == "action"
+                try:
+                    plan = self._make_plan(turn, message, self._prefs_for(conv, turn),
+                                           self._history(conv, include_unfiltered=turn.unfiltered), llm, name)
+                finally:
+                    if name is not None and name != self.model_names.get("planner"):
+                        unload(name, url=self.ollama_url)     # one model in memory: the default reads at run time
+                answer = direct_answer(plan) if plan is not None else None
+                turn.plan_only = plan is not None and answer is None and st["permission_mode"] == "plan"
             if answer is not None:
                 # Only planner-written text and nothing to execute: show it as the reply.
                 turn.answer = answer
@@ -760,9 +905,12 @@ class AgentService:
             turn.error = str(e)
         except PlanError as e:
             turn.error = str(e)
+        except (LowMemory, modes.SettingsError) as e:
+            turn.error = str(e)
         except Exception as e:  # model unreachable, etc.
             turn.error = f"{type(e).__name__}: {e}"
         finally:
+            modes.current.reset(token)
             self._planning -= 1
         if turn.error:
             self.last_error = turn.error
@@ -818,10 +966,26 @@ class AgentService:
             missing |= {t for t in tools if t.startswith("browser.")}
         return sorted(missing)
 
-    def start_run(self, plan_id: str) -> Run:
+    def run_settings(self, plan_id: str) -> Dict[str, str]:
+        """The chat's settings now; a plan the unfiltered model wrote always runs as Unfiltered action."""
+        _, cid = self.plans[plan_id]
+        conv = self.conversations.get(cid)
+        st = modes.normalize(conv.settings if conv else None)
+        turn = next((t for t in (conv.turns if conv else []) if t.plan_id == plan_id), None)
+        if turn is not None and modes.normalize(turn.settings)["unfiltered"] == "action":
+            # Plan mode still wins: the plan is shown and only runs on "Run this plan" (then as Manual)
+            st = dict(st, unfiltered="action", permission_mode="plan" if st["permission_mode"] == "plan" else "manual")
+        return st
+
+    def start_run(self, plan_id: str, override: bool = False) -> Run:
         if self.paused:
             raise RuntimeError("agent is paused")
         plan, cid = self.plans[plan_id]
+        st = self.run_settings(plan_id)
+        if st["permission_mode"] == "plan":
+            if not override:
+                raise RuntimeError("Plan mode: this chat only shows plans. Press \"Run this plan\" to run it.")
+            st = dict(st, permission_mode="manual" if st["unfiltered"] == "action" else "auto")
         missing = self.missing_tools(plan)
         if missing:
             raise RuntimeError(unavailable_message(missing))
@@ -829,7 +993,7 @@ class AgentService:
             if self.current_run is not None:
                 raise RuntimeError("a plan is already running")
             run = Run(id=uuid.uuid4().hex[:12], plan_id=plan_id, conversation_id=cid, goal=plan.goal,
-                      started=time.time())
+                      started=time.time(), settings=st)
             run.approver = AsyncApprover(self.publish, timeout_s=self.approval_timeout_s)
             self.runs[run.id] = run
             self.current_run = run
@@ -859,6 +1023,7 @@ class AgentService:
             ex.run(plan)
 
         status, error = "done", None
+        token = modes.current.set(dict(run.settings))   # this worker thread, this run only
         try:
             if meta["careful"] and self.models is not None and self.models.strong_backend is not None:
                 # untrusted content in this plan decides actions: read it with the careful model
@@ -878,6 +1043,7 @@ class AgentService:
         except Exception as e:
             status, error = "error", f"{type(e).__name__}: {e}"
         finally:
+            modes.current.reset(token)
             run.approver.close()
             run.status, run.error, run.ended = status, error, time.time()
             if status in ("error", "refused"):
@@ -1104,7 +1270,25 @@ def build_service(policy: Policy, *, fake: bool = False, audit_path: Path = AUDI
                         fast, fast, audit_path, store_dir=store_dir, planner_model=fast_name,
                         reader_model=fast_name, scoper=Scoper(fast), models=models)
     svc.browser_ready = lambda: get_bridge().connected()
+    keep = os.environ.get("AGENT_KEEP_ALIVE", "1m")
+    svc.llm_factory = lambda name, think, keep_alive=None: OllamaLLM(name, url=url, keep_alive=keep_alive or keep,
+                                                                    think=think)
+    svc.model_lister = lambda: ollama_models(url)
+    svc.ollama_url = url
     return svc
+
+
+def ollama_models(url: str) -> List[dict]:
+    """Installed chat models from the local Ollama (embedding-only models left out)."""
+    r = httpx.get(f"{url.rstrip('/')}/api/tags", timeout=5)
+    r.raise_for_status()
+    out = []
+    for m in r.json().get("models", []):
+        fam = " ".join((m.get("details") or {}).get("families") or []).lower()
+        if "bert" in fam or "embed" in m.get("name", ""):
+            continue
+        out.append({"name": m["name"], "size_gb": m.get("size", 0) / 1e9})
+    return sorted(out, key=lambda m: m["size_gb"])
 
 
 # ---- HTTP app -----------------------------------------------------------------------------------
@@ -1123,6 +1307,19 @@ class ChoiceIn(BaseModel):
 
 class NewConversationIn(BaseModel):
     mode: Literal["normal", "isolated", "incognito"] = "normal"
+    settings: Optional[Dict[str, str]] = None
+
+
+class SettingsIn(BaseModel):
+    model: Optional[str] = Field(default=None, max_length=200)
+    think: Optional[str] = Field(default=None, max_length=20)
+    permission_mode: Optional[str] = Field(default=None, max_length=20)
+    unfiltered: Optional[str] = Field(default=None, max_length=20)
+    confirm: Optional[str] = Field(default=None, max_length=20)
+
+
+class RunIn(BaseModel):
+    override: bool = False
 
 
 class PassIn(BaseModel):
@@ -1274,7 +1471,28 @@ def create_app(service: AgentService, token: str, ui_dir: Path = UI_DIR) -> Fast
 
     @app.post("/conversations", dependencies=auth, status_code=201)
     async def new_conversation(body: NewConversationIn | None = None):
-        return service.conversation_view(service.new_conversation(body.mode if body else "normal"))
+        if body and body.settings:
+            try:
+                modes.apply(dict(modes.DEFAULTS), body.settings)
+            except modes.SettingsError as e:
+                raise HTTPException(status_code=400, detail=str(e))
+        conv = service.new_conversation(body.mode if body else "normal")
+        if body and body.settings:
+            service.update_settings(conv.id, body.settings)
+        return service.conversation_view(conv)
+
+    @app.post("/conversations/{cid}/settings", dependencies=auth)
+    async def conversation_settings(cid: str, body: SettingsIn):
+        conv = conv_or_404(cid)
+        try:
+            return await asyncio.to_thread(service.update_settings, conv.id, body.model_dump(exclude_none=True))
+        except modes.SettingsError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    @app.get("/models", dependencies=auth)
+    async def models_list():
+        return {"models": await asyncio.to_thread(service.list_models), "thinking_levels": list(modes.THINK_LEVELS),
+                "permission_modes": list(modes.PERMISSION_MODES), "unfiltered_modes": list(modes.UNFILTERED_MODES)}
 
     def vault_call(fn):
         try:
@@ -1354,11 +1572,11 @@ def create_app(service: AgentService, token: str, ui_dir: Path = UI_DIR) -> Fast
 
     # ---- execution
     @app.post("/plan/{plan_id}/run", dependencies=auth, status_code=202)
-    async def run_plan(plan_id: str):
+    async def run_plan(plan_id: str, body: RunIn | None = None):
         if plan_id not in service.plans:
             raise HTTPException(status_code=404, detail="unknown plan")
         try:
-            run = service.start_run(plan_id)
+            run = service.start_run(plan_id, override=bool(body and body.override))
         except RuntimeError as e:
             raise HTTPException(status_code=409, detail=str(e))
         return run.summary()

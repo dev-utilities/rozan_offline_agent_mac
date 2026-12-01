@@ -93,6 +93,36 @@ store zip without the `key` field, listing text + screenshots, privacy policy pa
 on this Mac), add the store-assigned extension id to `allowed_origins` in `scripts/install_chrome_bridge.py`, and make
 `setup.chrome_extension` open the store page instead of Developer mode → Load unpacked.
 
+Chat settings and permission modes (2026-12-01). Code: `agent/modes.py`, `agent/server.py` (`GET /models`,
+`POST /conversations/{cid}/settings`), `agent/executor.py`, `agent/approval.py`, `agent/policy.py`, `ui/`;
+tests: `tests/test_modes.py`.
+- Per chat: model ("Auto" = the built-in router, or any installed Ollama model; models that don't fit in free memory
+  are greyed out), thinking level (off / low / high → Ollama `think`), permission mode, Unfiltered mode.
+- Permission modes: Manual (every action asks, no "approve all"), Auto (default: reads run, risky steps ask),
+  Accept edits (`fs.write` runs without asking), Plan (plan shown; runs only on "Run this plan"), Bypass (nothing asks;
+  needs typed BYPASS, shows a red banner, falls back to Auto after a restart). In every mode policy refusals,
+  blocked apps/hosts, path rules, shell deny patterns and the audit log still apply.
+- Unfiltered answer: an abliterated model (e.g. `huihui_ai/qwen3.5-abliterated:4B-q4_K`) replies in text only; no
+  plan, no tools, and its input is only the owner's own messages. In our eval the 4B abliterated model made fewer
+  valid plans than stock (8/18 vs 15/18) and followed injected email instructions (2/2 vs 0/2), so it never reads
+  untrusted content in this mode.
+- Unfiltered action: the abliterated model plans, the mode is locked to Manual, and every step waits for approval.
+  Data flows that policy.yaml would refuse (email/web/file text reaching a tool) are allowed only as approvals tagged
+  "Influenced by: <source>"; cards also flag data leaving the Mac, encoded/piped commands and deletions.
+  `shell.run` may use programs outside `shell.allowed_programs` (each approved). Always refused: controlling
+  Terminal apps (typed text can't be checked reliably), password managers, Keychain, security prompts, scripting
+  apps, Rozan itself; programs like `security`, `osascript`, `sudo` named anywhere in a command; programs that
+  start other programs (`xargs`, `timeout`, `find -exec`, `awk`, shells, `open`, `git -c`); inline code
+  (`python -c`); and paths into protected data or folders that contain it (`tar ~`), except listing (`ls`, `du`).
+  A plan written in this mode always runs in this mode.
+  Accepted risk: `python3 ~/x.py` runs whatever the script contains (even one an earlier approved `fs.write` wrote);
+  the card shows the command, not the script. Known false positives: a command whose text mentions a refused
+  program (`grep keychain notes.txt`) or starts an argument with a shell name is refused; run it yourself.
+- Open: real streaming replies (the UI animates finished text), an optional typed confirmation for Unfiltered
+  action, a live check of the Unfiltered tags with real models.
+Measured: `OLLAMA_KV_CACHE_TYPE=q8_0` + flash attention saves no memory on qwen3.5:4b (hybrid attention, small KV
+cache); 16K context costs +0.4 GB over 8K (3.3 → 3.7 GB).
+
 Not done yet: model comparison of qwen3.5:9b / gemma4:12b
 (the guard aborted it: ~14 GB already in swap; reboot first); connectors (section 5 C2); Touch ID unlock; daily log
 reviewer; saved-action authoring from the UI.

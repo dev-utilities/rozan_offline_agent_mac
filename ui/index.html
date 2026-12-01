@@ -15,21 +15,24 @@
       <span class="brand-mark"><i data-icon="rozan" data-size="17"></i></span>
       <span class="title">Rozan</span>
       <span id="mode-badge-side" class="badge badge-warn hidden" title="Scripted models and fake tools">FAKE</span>
+      <button id="side-collapse" class="btn btn-ghost btn-icon side-collapse" type="button" title="Hide sidebar" aria-label="Hide sidebar"><i data-icon="panel-left"></i></button>
     </div>
-    <button id="side-new" class="btn btn-primary btn-block btn-new" type="button"><i data-icon="plus"></i><span>New chat</span></button>
-    <div class="mode-row">
-      <button class="btn btn-ghost btn-small" type="button" data-new-mode="isolated" title="No saved preferences are used"><i data-icon="shield" data-size="13"></i>Isolated</button>
-      <button class="btn btn-ghost btn-small" type="button" data-new-mode="incognito" title="Not saved; deleted after inactivity"><i data-icon="eye-off" data-size="13"></i>Incognito</button>
-    </div>
+    <button id="side-new" class="side-new" type="button"><span class="side-new-ic"><i data-icon="plus" data-size="15"></i></span><span>New chat</span></button>
     <nav class="side-nav">
-      <button class="side-link active" data-view="chat" type="button"><i data-icon="message-square"></i>Chat</button>
+      <button class="side-link active" data-view="chat" type="button"><i data-icon="message-square"></i>Chats</button>
       <button class="side-link" data-view="audit" type="button"><i data-icon="scroll-text"></i>Audit log</button>
       <button class="side-link" data-view="settings" type="button"><i data-icon="settings"></i>Settings</button>
     </nav>
-    <h3>Chats</h3>
-    <ul id="chat-list" class="chat-list"></ul>
-    <h3>Saved actions</h3>
-    <ul id="action-list" class="action-list"></ul>
+    <div class="mode-row">
+      <button class="btn btn-ghost btn-small" type="button" data-new-mode="isolated" title="New chat that uses no saved preferences"><i data-icon="shield" data-size="13"></i>Isolated</button>
+      <button class="btn btn-ghost btn-small" type="button" data-new-mode="incognito" title="New chat that is not saved; deleted after inactivity"><i data-icon="eye-off" data-size="13"></i>Incognito</button>
+    </div>
+    <div class="side-scroll">
+      <h3>Recents</h3>
+      <ul id="chat-list" class="chat-list"></ul>
+      <h3>Saved actions</h3>
+      <ul id="action-list" class="action-list"></ul>
+    </div>
     <div class="sidebar-foot">
       <button id="side-pause" class="btn btn-ghost btn-block btn-standby" type="button"><i data-icon="pause"></i><span class="lbl">Standby</span></button>
     </div>
@@ -38,10 +41,12 @@
   <div class="main">
     <header class="topbar">
       <div class="brand">
+        <button id="side-open" class="btn btn-ghost btn-icon side-open" type="button" title="Show sidebar" aria-label="Show sidebar"><i data-icon="panel-left"></i></button>
         <span id="conn" class="dot" title="disconnected"></span>
-        <span class="title narrow-only">Rozan</span>
+        <span id="chat-title" class="chat-heading"></span>
         <span id="state-chip" class="chip chip-idle">Idle</span>
         <span id="mode-chip" class="chip hidden"></span>
+        <span id="unfiltered-badge" class="chip chip-unfiltered hidden" title="This chat uses an unfiltered model">Unfiltered</span>
         <span id="mode-badge" class="badge badge-warn hidden narrow-only" title="Scripted models and fake tools">FAKE</span>
       </div>
       <button id="btn-estop" class="btn btn-danger btn-estop hidden" type="button" title="Stop everything now and pause the agent"><i data-icon="square" data-size="12"></i>Stop</button>
@@ -54,31 +59,44 @@
       </nav>
     </header>
 
+    <div id="bypass-banner" class="banner banner-danger hidden">
+      <span class="banner-text"><i data-icon="shield-alert" data-size="15"></i><span><strong>Bypass is on.</strong> Every action in this chat runs without asking.</span></span>
+      <button id="btn-bypass-off" class="btn btn-small" type="button">Turn off</button>
+    </div>
     <div id="paused-banner" class="banner hidden">
       <span id="paused-text">On standby. Nothing is planned or run until you resume.</span>
       <button id="btn-resume" class="btn btn-small" type="button">Resume</button>
     </div>
 
-    <section id="view-chat" class="view">
+    <section id="view-chat" class="view is-empty">
       <main id="stream" class="stream">
         <div id="empty" class="empty">
           <div class="empty-mark"><i data-icon="rozan" data-size="26"></i></div>
-          <p class="empty-title">How can I help?</p>
-          <p class="empty-hint">Everything runs on this Mac. Anything risky — shell commands, sending, clicking, deleting — waits for your OK.</p>
-          <div class="suggestions">
-            <button class="suggestion" type="button">How much memory is free?</button>
-            <button class="suggestion" type="button">Which apps use the most memory?</button>
-            <button class="suggestion" type="button">How do I type in Urdu on my Mac?</button>
-          </div>
+          <p id="greeting" class="empty-title">How can I help?</p>
+          <p class="empty-hint">Everything runs on this Mac. Anything risky waits for your OK.</p>
         </div>
       </main>
       <footer class="composer">
         <div class="composer-box">
           <textarea id="input" rows="1" placeholder="Ask anything…" autocomplete="off" spellcheck="true"></textarea>
-          <button id="btn-mic" class="btn btn-ghost btn-icon btn-round hidden" type="button" title="Dictate (⌃⌥D)" aria-label="Dictate"><i data-icon="mic"></i></button>
-          <button id="btn-send" class="btn btn-primary btn-icon btn-round" type="button" title="Send" aria-label="Send"><i data-icon="arrow-up"></i></button>
+          <div class="composer-row">
+            <div class="composer-chips">
+              <button id="chip-model" class="cchip hidden" type="button" aria-haspopup="menu" title="Model"><i data-icon="box" data-size="14"></i><span class="cchip-lbl">Auto</span><i data-icon="chevron-down" data-size="13"></i></button>
+              <button id="chip-think" class="cchip hidden" type="button" aria-haspopup="menu" title="Thinking"><i data-icon="lightbulb" data-size="14"></i><span class="cchip-lbl">Thinking off</span><i data-icon="chevron-down" data-size="13"></i></button>
+              <button id="chip-perm" class="cchip hidden" type="button" aria-haspopup="menu" title="Permission mode"><span class="cchip-ic"></span><span class="cchip-lbl">Auto</span><i data-icon="chevron-down" data-size="13"></i></button>
+            </div>
+            <div class="composer-actions">
+              <button id="btn-mic" class="btn btn-ghost btn-icon btn-round hidden" type="button" title="Dictate (⌃⌥D)" aria-label="Dictate"><i data-icon="mic"></i></button>
+              <button id="btn-send" class="btn btn-primary btn-icon btn-round" type="button" title="Send (Enter)" aria-label="Send"><i data-icon="arrow-up"></i></button>
+            </div>
+          </div>
         </div>
       </footer>
+      <div id="suggest" class="suggestions">
+        <button class="suggestion" type="button">How much memory is free?</button>
+        <button class="suggestion" type="button">Which apps use the most memory?</button>
+        <button class="suggestion" type="button">How do I type in Urdu on my Mac?</button>
+      </div>
     </section>
 
     <section id="view-audit" class="view hidden" aria-label="Audit log">
@@ -107,6 +125,8 @@
   </div>
 </div>
 
+<div id="menu" class="menu hidden" role="menu"></div>
+
 <div id="more" class="popover hidden" role="dialog" aria-label="More">
   <div class="popover-head"><span>Menu</span><button class="btn btn-ghost btn-icon btn-close" type="button" data-close="more" aria-label="Close"><i data-icon="x"></i></button></div>
   <div class="popover-body">
@@ -120,6 +140,20 @@
     <button class="menu-item" type="button" data-new-mode="incognito"><i data-icon="eye-off"></i>New incognito chat</button>
     <button id="more-audit" class="menu-item" type="button"><i data-icon="scroll-text"></i>Audit log</button>
     <button id="more-pause" class="menu-item" type="button"><i data-icon="pause"></i><span class="lbl">Standby</span></button>
+  </div>
+</div>
+
+<div id="bypass-dialog" class="overlay overlay-dim hidden" role="dialog" aria-modal="true" aria-labelledby="bypass-title">
+  <div class="card dialog">
+    <div class="dialog-icon"><i data-icon="shield-alert" data-size="22"></i></div>
+    <h2 id="bypass-title">Run everything without asking?</h2>
+    <p>In Bypass mode Rozan runs every step of every plan in this chat — shell commands, sending messages, deleting files — <strong>without asking you first</strong>. The policy's hard limits still apply.</p>
+    <p class="muted">Type <code>BYPASS</code> to confirm.</p>
+    <input id="bypass-input" class="dialog-input" type="text" autocomplete="off" spellcheck="false" placeholder="BYPASS" aria-label="Type BYPASS to confirm">
+    <div class="actions-row dialog-actions">
+      <button id="bypass-cancel" class="btn btn-ghost" type="button">Cancel</button>
+      <button id="bypass-ok" class="btn btn-danger" type="button" disabled>Turn on Bypass</button>
+    </div>
   </div>
 </div>
 

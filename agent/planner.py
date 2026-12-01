@@ -171,6 +171,10 @@ class Planner:
 
 
 # ---- static validation --------------------------------------------------------------------
+# Keys Rozan itself adds to an approval card; a plan may not supply them (no spoofed warnings or tags).
+RESERVED_ARGS = frozenset({"influenced_by", "flags", "watcher", "first_visit_to"})
+
+
 def validate_plan(plan: Plan, tool_names: set[str]) -> None:
     """Reject unknown tools/schemas and dangling $refs before anything runs."""
     def walk(steps: List[Step], scope: set[str]) -> None:
@@ -178,6 +182,9 @@ def validate_plan(plan: Plan, tool_names: set[str]) -> None:
             if isinstance(s, ToolStep):
                 if s.tool not in tool_names:
                     raise PlanError(f"step {s.id}: unknown tool {s.tool!r}")
+                reserved = set(s.args) & RESERVED_ARGS
+                if reserved:
+                    raise PlanError(f"step {s.id}: argument name(s) {sorted(reserved)} are reserved for approval cards")
                 _check_refs(s.args, scope, s.id)
                 if s.when:
                     _check_refs(s.when, scope, s.id)
