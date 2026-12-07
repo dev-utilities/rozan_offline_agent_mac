@@ -32,6 +32,7 @@ back to the planner.
 from __future__ import annotations
 
 import argparse
+import contextvars
 import asyncio
 import hmac
 import json
@@ -68,7 +69,7 @@ from .llm import LLM, PLANNER_MODEL, READER_MODEL, OllamaLLM, unload
 from .models import LowMemory, ModelManager, StrongUnavailable, _free_gb, strong_from_config
 from .watcher import Watcher
 from .vault import Vault, VaultError
-from .scope import Scoper, ScopeError, TaskScope, out_of_scope, plan_tools
+from .scope import Scoper, ScopeError, TaskScope, mail_via_browser, out_of_scope, plan_tools
 from .planner import Plan, PlanError, Planner, history_block, validate_plan
 from .policy import Policy, PolicyViolation
 from .quarantine import QuarantinedReader
@@ -83,6 +84,8 @@ HOME = Path(os.environ.get("AGENT_HOME", "~/.personal_agent")).expanduser()
 TOKEN_PATH = HOME / "session.token"
 SESSION_PATH = HOME / "session.json"
 CONVERSATIONS_DIR = HOME / "conversations"
+# (conversation id, start time) of the request being planned on this thread, for progress events.
+_progress_ctx: "contextvars.ContextVar[Optional[tuple]]" = contextvars.ContextVar("rozan_progress", default=None)
 APPROVAL_TIMEOUT_S = float(os.environ.get("AGENT_APPROVAL_TIMEOUT", "300"))
 EVENT_BUFFER = 1000
 ALLOWED_HOSTS = {"127.0.0.1", "localhost", "[::1]", "::1"}
@@ -391,6 +394,16 @@ class AgentService:
             except asyncio.QueueFull:
                 pass  # slow client; it can resync via GET /run/{id}
 
+    def _progress(self, text: str) -> None:
+        """A stage of the request being planned, for the live status line. Rozan's own words only: never
+        page, email or file text."""
+        ctx = _progress_ctx.get()
+        if ctx is None:
+            return
+        cid, started = ctx
+        self.publish({"type": "progress", "conversation_id": cid, "run_id": None, "text": text,
+                      "elapsed": round(time.time() - started, 1)})
+
     def _log(self, msg: Any) -> None:
         self.publish({"type": "log", "text": str(msg)})
 
@@ -675,6 +688,7 @@ class AgentService:
     def _try_plan(self, planner: Planner, message: str, scope: Optional[TaskScope], prefs=None,
                   history=None) -> tuple:
         """-> (plan or None, problem or None). A plan is only returned if it is valid and in scope."""
+        planner.on_retry = lambda why: self._progress(f"Asking again: {why}…")
         try:
             plan = planner.plan(message, preferences=prefs, history=history)
             self._drop_guessed_browser(plan, message)
@@ -747,9 +761,14 @@ class AgentService:
         scope: Optional[TaskScope] = None
         scoper = Scoper(llm) if (llm is not None and self.scoper is not None) else self.scoper
         if scoper is not None:
+            self._progress("Understanding the request…")
             scope = scoper.scope(message, history_block(history))   # the owner's words + planner replies only
+            names = set(self.registry.names())
+            if "gmail.list" not in names and "browser.open" in names:
+                scope = mail_via_browser(scope)                       # no Gmail tools: mail is done in the browser
             turn.scope, turn.scope_text, turn.open_ended = list(scope.capabilities), scope.describe(), scope.open_ended
         if llm is not None:
+            self._progress(f"Planning with {llm_name}" + (" (thinking on)" if modes.settings()["think"] != "off" else "") + "…")
             plan, problem = self._try_plan(Planner(llm, self.catalog, self.registry.names()), message, scope, prefs, history)
             turn.planned_by = llm_name
             if plan is None:
@@ -764,6 +783,7 @@ class AgentService:
             name = self.model_names["planner"]
             planner = Planner(self.llm_factory(name, modes.think_value(think, name), keep_alive=None), self.catalog,
                               self.registry.names())
+        self._progress(f"Planning with {self.model_names['planner']}" + (" (thinking on)" if think != "off" else "") + "…")
         plan, problem = self._try_plan(planner, message, scope, prefs, history)
         turn.planned_by = self.model_names["planner"]
 
@@ -785,8 +805,10 @@ class AgentService:
             if plan is None:
                 turn.error = self._explain_failure(problem)
             return plan
+        self._progress(f"Checking with the careful model ({reasons[0][:120]}). Loading it can take a minute…")
         try:
             with self.models.strong() as llm:
+                self._progress(f"Planning with {self.models.strong_name}…")
                 careful_plan, careful_problem = self._try_plan(Planner(llm, self.catalog, self.registry.names()), message, scope, prefs, history)
         except (LowMemory, StrongUnavailable) as e:
             turn.notes.append(f"Careful second pass skipped: {e}")
@@ -905,8 +927,10 @@ class AgentService:
         self._planning += 1
         self._emit_state()
         token = modes.current.set(st)
+        ptoken = _progress_ctx.set((conversation_id, turn.created))
         try:
             if st["unfiltered"] == "answer":
+                self._progress(f"Writing an unfiltered answer with {st['model']}…")
                 turn.answer = self._unfiltered_answer(conv, message, st)
                 turn.unfiltered = True
                 self._audit_answer(turn)
@@ -942,6 +966,7 @@ class AgentService:
         except Exception as e:  # model unreachable, etc.
             turn.error = f"{type(e).__name__}: {e}"
         finally:
+            _progress_ctx.reset(ptoken)
             modes.current.reset(token)
             self._planning -= 1
         if turn.error:

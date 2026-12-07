@@ -191,6 +191,11 @@ h3 { margin: 16px 0 6px; font-size: 11px; text-transform: uppercase; letter-spac
 
 .planning { display: flex; align-items: center; gap: 10px; padding: 4px 2px; color: var(--muted); }
 .typing { display: inline-flex; gap: 4px; }
+.planning-timer { font-variant-numeric: tabular-nums; opacity: .7; }
+.planning-toggle { margin-left: auto; background: none; border: 0; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; text-decoration: underline; padding: 0; }
+.planning-log { margin: 4px 0 0 24px; padding: 0; list-style: none; font-size: 12px; color: var(--muted); }
+.planning-log li { display: flex; gap: 8px; padding: 1px 0; }
+.planning-at { min-width: 32px; text-align: right; font-variant-numeric: tabular-nums; opacity: .7; }
 .typing i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); opacity: .35; animation: blink 1.2s infinite ease-in-out; }
 .typing i:nth-child(2) { animation-delay: .15s; } .typing i:nth-child(3) { animation-delay: .3s; }
 @keyframes blink { 0%, 80%, 100% { opacity: .25; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-2px); } }

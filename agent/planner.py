@@ -169,6 +169,7 @@ class Planner:
         """`tool_names`: the registered tools. When given, a plan naming any other tool is sent back once
         with the list of real tools (small models copy tool names from examples or invent them)."""
         self.llm = llm
+        self.on_retry = None            # optional callback(reason) for the live status line
         self.tool_names = set(tool_names) if tool_names is not None else None
         known = self.tool_names if self.tool_names is not None else \
             {n for n in ("gmail.list", "browser.open") if n in tool_catalog}
@@ -200,10 +201,14 @@ class Planner:
                 err = e
                 user = (f"{request_line}\n\nYour previous reply was not a valid plan ({str(e).splitlines()[0][:200]}). "
                         "Return the corrected JSON plan only.")
+                if attempt < retries and self.on_retry:
+                    self.on_retry("the plan was not valid JSON")
                 continue
             unknown = self._unknown_tools(plan)
             if not unknown or attempt == retries:
                 return plan             # validate_plan reports anything still wrong
+            if self.on_retry:
+                self.on_retry(f"the plan used tools that don't exist ({', '.join(unknown)})")
             user = (f"{request_line}\n\nYour previous plan used tools that do not exist: {', '.join(unknown)}. "
                     f"Use only these tools: {', '.join(sorted(self.tool_names))}. Return the corrected JSON plan only.")
         raise PlanError(f"planner produced an invalid plan: {err}\n--- raw ---\n{text[:2000]}") from err

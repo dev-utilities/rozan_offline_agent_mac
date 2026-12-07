@@ -56,3 +56,13 @@ def test_read_that_is_already_used_is_left_alone():
     plan = Plan.model_validate({"goal": "g", "steps": steps})
     AgentService._answer_from_read(plan, "x")
     assert len(plan.steps) == 3 and plan.steps[2].args["text"] == "done"
+
+
+def test_mail_permission_covers_the_browser_when_gmail_is_not_set_up():
+    from agent.scope import TaskScope, mail_via_browser
+    s = mail_via_browser(TaskScope.model_validate({"capabilities": ["mail.read"], "open_ended": False}))
+    assert {"browser.open", "browser.read"} <= s.allowed_tools() and "browser.click" not in s.allowed_tools()
+    t = mail_via_browser(TaskScope.model_validate({"capabilities": ["mail.trash"], "open_ended": False}))
+    assert "browser.click" in t.allowed_tools()
+    u = mail_via_browser(TaskScope.model_validate({"capabilities": ["files.read"], "open_ended": False}))
+    assert "browser.open" not in u.allowed_tools()

@@ -36,6 +36,7 @@
     settings: null,       // this chat's {model, think, permission_mode, unfiltered}; null = the core has none
     models: null,         // GET /models, or null when the core does not offer a picker
     thinkingLevels: null,
+    pending: null,        // the request being planned: {label, log, tick, conversationId}
     convTitle: '',
   };
   const DEFAULT_SETTINGS = { model: 'auto', think: 'off', permission_mode: 'auto', unfiltered: 'off' };
@@ -512,6 +513,7 @@
       case 'choice.resolved': resolveChoiceCard(evt); break;
       case 'approval.resolved': resolveApprovalCard(evt); break;
       case 'show': renderShow(evt, live); break;
+      case 'progress': if (live) renderProgress(evt); break;
       case 'audit': renderAudit(evt); break;
       case 'log': {
         // The executor also prints what it audits; keep only the lines that carry extra information.
@@ -1055,16 +1057,45 @@
     $('#btn-send').disabled = !enabled;
     input.placeholder = state.paused ? 'On standby' : 'Ask anything…';
   }
+  // While a request is planned: the real stage ("Understanding the request…", "Planning with …"), a timer,
+  // and a "Show log" list of every stage so far. Server progress events carry Rozan's own words only.
+  function pendingTurn(text) {
+    const label = el('span', { class: 'planning-label', text: 'Starting…' });
+    const timer = el('span', { class: 'planning-timer', text: '0s' });
+    const log = el('ol', { class: 'planning-log hidden' });
+    const toggle = el('button', { class: 'planning-toggle', type: 'button', text: 'Show log' });
+    toggle.addEventListener('click', () => {
+      log.classList.toggle('hidden');
+      toggle.textContent = log.classList.contains('hidden') ? 'Show log' : 'Hide log';
+    });
+    const ph = el('section', { class: 'turn turn-pending' },
+      el('div', { class: 'msg-user', text }),
+      el('div', { class: 'planning' }, el('span', { class: 'typing' }, el('i'), el('i'), el('i')), label, timer, toggle),
+      log);
+    const started = Date.now();
+    const tick = setInterval(() => { timer.textContent = Math.round((Date.now() - started) / 1000) + 's'; }, 1000);
+    state.pending = { label, log, tick, conversationId: state.conversationId };
+    return ph;
+  }
+  function stopPending() {
+    if (state.pending) clearInterval(state.pending.tick);
+    state.pending = null;
+  }
+  function renderProgress(evt) {
+    const p = state.pending;
+    if (!p || (p.conversationId && evt.conversation_id !== p.conversationId)) return;
+    p.label.textContent = evt.text;
+    p.log.append(el('li', {}, el('span', { class: 'planning-at', text: Math.round(evt.elapsed || 0) + 's' }),
+      el('span', { text: evt.text })));
+  }
+
   async function send() {
     const text = input.value.trim();
     if (!text || state.planning || state.paused) return;
     state.planning = true;
     input.value = ''; autosize(); setComposer(false);
     setEmpty(false);
-    const ph = el('section', { class: 'turn turn-pending' },
-      el('div', { class: 'msg-user', text }),
-      el('div', { class: 'planning' }, el('span', { class: 'typing' }, el('i'), el('i'), el('i')),
-        el('span', { text: state.settings && state.settings.permission_mode === 'plan' ? 'Planning…' : 'Thinking…' })));
+    const ph = pendingTurn(text);
     stream.append(ph);
     scrollDown(true);
     try {
@@ -1093,6 +1124,7 @@
       if (e.message !== 'unauthorized') toast(e.message);
       input.value = text; autosize();
     } finally {
+      stopPending();
       state.planning = false;
       setComposer(!state.paused);
       input.focus();

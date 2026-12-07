@@ -78,6 +78,24 @@ class TaskScope(BaseModel):
         return [CAPABILITIES[c][0].split(" (")[0] for c in self.expanded()]
 
 
+# When the Gmail tools are not set up, mail is handled in the browser: the same mail permission then
+# allows the browser tools that do that job (clicks and typing still need approval as usual).
+MAIL_IN_BROWSER: Dict[str, FrozenSet[str]] = {
+    "mail.read": frozenset({"browser.read"}),
+    "mail.organize": frozenset({"browser.read", "browser.act"}),
+    "mail.trash": frozenset({"browser.read", "browser.act"}),
+    "mail.send": frozenset({"browser.read", "browser.act"}),
+}
+
+
+def mail_via_browser(scope: "TaskScope") -> "TaskScope":
+    extra: Set[str] = set()
+    for c in scope.capabilities:
+        extra |= MAIL_IN_BROWSER.get(c, frozenset())
+    caps = list(scope.capabilities) + [c for c in CAPABILITIES if c in extra and c not in scope.capabilities]
+    return scope.model_copy(update={"capabilities": caps})
+
+
 SYSTEM = """You decide the MINIMUM permissions a personal assistant needs for one request.
 Choose only from this list:
 {caps}

@@ -543,3 +543,23 @@ def test_auto_standby_snapshots_the_biggest_apps_first(policy, tmp_path):
         st = client.get("/status", headers=H).json()
     assert st["standby_info"]["apps"][0]["name"] == "Google Chrome"
     assert "Google Chrome 6.2 GB" in service.standby_reason and "Rozan's AI model" in service.standby_reason
+
+
+def test_planning_sends_live_progress_stages(policy, tmp_path):
+    bad = {"goal": "x", "steps": [{"id": "a", "tool": "nuke.all", "args": {}}]}
+    client, service = make_client(policy, tmp_path, [json.dumps(bad), json.dumps(CLEANUP_PLAN)], [])
+    with client:
+        with client.websocket_connect("/events", headers=WS) as ws:
+            hello(ws)
+            r = client.post("/chat", json={"message": "trash marketing mail"}, headers=H)
+            cid = r.json()["conversation_id"]
+            texts = []
+            for _ in range(50):
+                evt = ws.receive_json()
+                if evt["type"] == "progress":
+                    assert evt["conversation_id"] == cid and evt.get("run_id") is None
+                    texts.append(evt["text"])
+                    if texts[-1].startswith("Asking again"):
+                        break
+    assert texts[0].startswith("Planning with") and "nuke.all" in texts[-1]
+    assert r.json()["turn"]["plan"]["goal"] == CLEANUP_PLAN["goal"]
