@@ -43,7 +43,7 @@ def test_made_up_show_after_a_read_becomes_the_readers_answer():
     AgentService._answer_from_read(plan, "which emails can be deleted?")
     q = plan.steps[2]
     assert q.quarantine["input"] == {"$ref": "read.text"} and q.quarantine["schema"] == "Answer"
-    assert "which emails can be deleted?" in q.quarantine["question"]
+    assert q.quarantine["question"].startswith("Task: g\n")
     assert plan.steps[3].args["text"] == {"$ref": "read_answer.answer"}
 
 

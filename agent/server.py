@@ -632,7 +632,8 @@ class AgentService:
     def _answer_from_read(cls, plan: Plan, message: str) -> None:
         """Small models read a page and then "show" text they made up ("here are the emails: [summary]"),
         since they never see the page. If a top-level show of literal text follows a read whose result nothing
-        uses, ask the reader (quarantine) the owner's own request about that text and show its answer."""
+        uses, ask the reader (quarantine) to do the plan's goal on that text and show its answer. (The goal
+        works better than the raw request: small readers take "use my browser to..." too literally.)"""
         from .planner import QuarantineStep, ToolStep
         used = json.dumps(plan.model_dump(by_alias=True))
         for i, st in enumerate(list(plan.steps)):
@@ -648,7 +649,8 @@ class AgentService:
             qid = f"{st.id}_answer"
             q = QuarantineStep.model_validate({"id": qid, "quarantine": {
                 "input": {"$ref": st.id + cls.READ_TEXT[st.tool]}, "schema": "Answer",
-                "question": f"Answer the owner's request from this content: {message[:300]}"}})
+                "question": (f"Task: {(plan.goal or message)[:300]}\nDo this task using the content, and show the result "
+                             "(name the specific items that match).")}})
             plan.steps.insert(plan.steps.index(show), q)
             show.args["text"] = {"$ref": f"{qid}.answer"}
             return
