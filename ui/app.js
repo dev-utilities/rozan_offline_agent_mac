@@ -578,10 +578,27 @@
       el('div', { class: 'card-head' }, el('span', { class: 'card-title', text: 'Result' }), badge),
       typeof v === 'string' ? md(v)
         : (v && typeof v === 'object' && typeof v.answer === 'string') ? answerBlock(v)
+        : (v && typeof v === 'object' && Array.isArray(v.rows)) ? rowsTable(v.rows)
+        : (v && typeof v === 'object' && Object.keys(v).length === 1 && typeof v.error === 'string')
+          ? el('div', { class: 'md', text: "Couldn't read that: " + v.error.split('\n')[0] })
         : el('pre', { class: 'pre', text: str(v) }));
     r.cards.append(card);
     if (live) { card.classList.add('fade-in'); const b = card.querySelector('.md, .answer-text'); if (b) reveal(b); }
     state.pendingShow = badge;
+  }
+
+  // A typed table from the reader (e.g. EmailList). Text only: every cell goes in with textContent.
+  function rowsTable(rows) {
+    if (!rows.length) return el('div', { class: 'md', text: 'Nothing found.' });
+    const cols = [];
+    rows.forEach((r) => Object.keys(r || {}).forEach((k) => { if (!cols.includes(k)) cols.push(k); }));
+    const head = el('tr', {}, ...cols.map((c) => el('th', { text: c.charAt(0).toUpperCase() + c.slice(1) })));
+    const body = rows.map((r) => el('tr', {}, ...cols.map((c) => {
+      const v = r ? r[c] : '';
+      return el('td', { class: typeof v === 'boolean' ? (v ? 'cell-yes' : 'cell-no') : '',
+        text: typeof v === 'boolean' ? (v ? 'Yes' : 'No') : (v == null ? '' : String(v)) });
+    })));
+    return el('div', { class: 'table-wrap' }, el('table', { class: 'rows-table' }, el('thead', {}, head), el('tbody', {}, ...body)));
   }
 
   function answerBlock(v) {

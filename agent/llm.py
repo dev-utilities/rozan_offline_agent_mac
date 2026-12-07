@@ -51,6 +51,10 @@ class OllamaLLM:
         try:
             data = self._post(payload)
         except httpx.HTTPStatusError as e:
+            if "repeat limit" in str(e):
+                # Greedy decoding got stuck in a loop on this input; a little randomness breaks it.
+                payload["options"] = {**payload["options"], "temperature": 0.4, "repeat_penalty": 1.1}
+                return self._post(payload)["message"]["content"]
             # Ollama's GPU backend can get stuck after memory pressure ("failed to initialize the Metal
             # library"). Restarting the Ollama app clears it; do that once, then retry.
             if e.response.status_code != 500 or not restart_ollama():
@@ -73,7 +77,10 @@ class OllamaLLM:
     def _post(self, payload: dict) -> dict:
         with httpx.Client(timeout=httpx.Timeout(self.timeout_s, read=self.timeout_s)) as client:
             r = client.post(f"{self.url}/api/chat", json=payload)
-            r.raise_for_status()
+            if r.status_code >= 400:
+                # Ollama puts the reason in the body ({"error": "..."}); keep it in the message.
+                raise httpx.HTTPStatusError(f"Ollama error {r.status_code}: {r.text[:300]}", request=r.request,
+                                            response=r)
             return r.json()
 
 

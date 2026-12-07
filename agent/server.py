@@ -663,12 +663,16 @@ class AgentService:
             if show is None:
                 continue
             qid = f"{st.id}_answer"
+            # An inbox page: a typed table of its emails reads better than one block of text.
+            mail = st.tool == "browser.read" and any(
+                isinstance(o, ToolStep) and o.tool == "browser.open" and "mail.google.com" in str(o.args.get("url", ""))
+                for o in plan.steps[:i])
             q = QuarantineStep.model_validate({"id": qid, "quarantine": {
-                "input": {"$ref": st.id + cls.READ_TEXT[st.tool]}, "schema": "Answer",
+                "input": {"$ref": st.id + cls.READ_TEXT[st.tool]}, "schema": "EmailList" if mail else "Answer",
                 "question": (f"Task: {(plan.goal or message)[:300]}\nDo this task using the content, and show the result "
                              "(name the specific items that match).")}})
             plan.steps.insert(plan.steps.index(show), q)
-            show.args["text"] = {"$ref": f"{qid}.answer"}
+            show.args["text"] = {"$ref": qid if mail else f"{qid}.answer"}
             return
 
     @staticmethod

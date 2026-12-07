@@ -460,3 +460,11 @@ h3 { margin: 16px 0 6px; font-size: 11px; text-transform: uppercase; letter-spac
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+/* reader tables (EmailList etc.) */
+.table-wrap { overflow-x: auto; }
+.rows-table { border-collapse: collapse; width: 100%; font-size: 13px; }
+.rows-table th, .rows-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border, rgba(127,127,127,.2)); vertical-align: top; }
+.rows-table th { color: var(--muted); font-weight: 600; }
+.rows-table td.cell-yes { color: var(--danger, #e5534b); font-weight: 600; }
+.rows-table td.cell-no { color: var(--muted); }

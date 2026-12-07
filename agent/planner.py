@@ -122,11 +122,11 @@ EXAMPLE_GMAIL = """EXAMPLE for "trash my marketing emails older than 2 months":
 # Used when the Gmail tools are not set up: mail is read in the browser instead.
 EXAMPLE_BROWSER_MAIL = """Gmail is NOT connected (there are no gmail.* tools). For email, use the browser on https://mail.google.com.
 EXAMPLE for "which of my emails can be deleted?":
-{"goal":"Suggest emails that look safe to delete","steps":[
+{"goal":"Show the inbox emails with a delete suggestion for each","steps":[
  {"id":"open","tool":"browser.open","args":{"url":"https://mail.google.com/mail/u/0/#inbox"}},
  {"id":"page","tool":"browser.read","args":{}},
- {"id":"v","quarantine":{"input":{"$ref":"page.text"},"schema":"Answer","question":"Which of these emails look like marketing, newsletters or notifications that are safe to delete? List sender and subject."}},
- {"id":"s","tool":"show","args":{"text":{"$ref":"v.answer"}}}
+ {"id":"v","quarantine":{"input":{"$ref":"page.text"},"schema":"EmailList","question":"List the emails shown and say which look safe to delete."}},
+ {"id":"s","tool":"show","args":{"text":{"$ref":"v"}}}
 ]}"""
 
 

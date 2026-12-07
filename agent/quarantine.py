@@ -23,6 +23,22 @@ Answer the QUESTION about the content by returning ONLY a JSON object with exact
 No prose, no markdown, no extra keys."""
 
 
+def tidy(text: str) -> str:
+    """Web pages come with runs of blank space and the same line many times (menus, icons, "Not starred").
+    That noise makes small models loop; drop it. Only whitespace and repeats are removed."""
+    import re
+    out, seen = [], {}
+    for line in text.splitlines():
+        line = re.sub(r"[ \t\u00a0\u200b]+", " ", line).strip()
+        if not line:
+            continue
+        seen[line] = seen.get(line, 0) + 1
+        if seen[line] > 3 and len(line) < 40:      # short repeated labels; real subjects are kept
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
 class QuarantineError(Exception):
     pass
 
@@ -39,10 +55,11 @@ class QuarantinedReader:
         raw = strip(content)
         if not isinstance(raw, str):
             raw = str(raw)
+        raw = tidy(raw)
         if len(raw) > MAX_INPUT_CHARS:
             raw = raw[:MAX_INPUT_CHARS] + "\n[truncated]"
 
-        schema_desc = ", ".join(
+        schema_desc = getattr(model, "shape", None) or ", ".join(
             f'"{k}": {v.annotation}' for k, v in model.model_fields.items()
         )
         system = SYSTEM.format(schema="{" + schema_desc + "}")

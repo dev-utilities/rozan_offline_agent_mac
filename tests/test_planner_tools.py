@@ -37,9 +37,9 @@ def test_made_up_show_after_a_read_becomes_the_readers_answer():
     from agent.planner import Plan
     from agent.server import AgentService
     plan = Plan.model_validate({"goal": "g", "steps": [
-        {"id": "open", "tool": "browser.open", "args": {"url": "https://mail.google.com"}},
+        {"id": "open", "tool": "browser.open", "args": {"url": "https://example.com/news"}},
         {"id": "read", "tool": "browser.read", "args": {}},
-        {"id": "s", "tool": "show", "args": {"text": "Here are deletable emails: [Insert summary]"}}]})
+        {"id": "s", "tool": "show", "args": {"text": "Here are the headlines: [Insert summary]"}}]})
     AgentService._answer_from_read(plan, "which emails can be deleted?")
     q = plan.steps[2]
     assert q.quarantine["input"] == {"$ref": "read.text"} and q.quarantine["schema"] == "Answer"
@@ -66,3 +66,63 @@ def test_mail_permission_covers_the_browser_when_gmail_is_not_set_up():
     assert "browser.click" in t.allowed_tools()
     u = mail_via_browser(TaskScope.model_validate({"capabilities": ["files.read"], "open_ended": False}))
     assert "browser.open" not in u.allowed_tools()
+
+
+def test_inbox_read_gets_an_email_table():
+    from agent.planner import Plan
+    from agent.server import AgentService
+    plan = Plan.model_validate({"goal": "g", "steps": [
+        {"id": "open", "tool": "browser.open", "args": {"url": "https://mail.google.com/mail/u/0/#inbox"}},
+        {"id": "read", "tool": "browser.read", "args": {}},
+        {"id": "s", "tool": "show", "args": {"text": "here you go"}}]})
+    AgentService._answer_from_read(plan, "table of my emails")
+    assert plan.steps[2].quarantine["schema"] == "EmailList"
+    assert plan.steps[3].args["text"] == {"$ref": "read_answer"}
+
+
+def test_email_list_schema_is_capped_and_strict():
+    import pytest
+    from pydantic import ValidationError
+    from agent.schemas import EmailList, catalog
+    ok = EmailList.model_validate({"rows": [{"sender": "A", "subject": "Sale", "preview": "25% off", "delete": True,
+                                             "reason": "promotion"}]})
+    assert ok.rows[0].delete is True and "EmailList" in catalog() and '"delete": bool' in catalog()
+    mixed = EmailList.model_validate({"rows": [{"subject": "x", "do": "rm -rf"}, {"subject": "ok"}, "junk", {"],": -3}]})
+    assert [r.subject for r in mixed.rows] == ["ok"]
+    with pytest.raises(ValidationError):
+        EmailList.model_validate({"rows": [], "extra": 1})
+    long = EmailList.model_validate({"rows": [{"subject": "x" * 500, "preview": "p" * 500}] * 30})
+    assert len(long.rows) == 20 and len(long.rows[0].subject) == 150 and len(long.rows[0].preview) == 160
+
+
+def test_reader_input_is_tidied():
+    from agent.quarantine import tidy
+    page = "Inbox\n\n\n   \t\nStarred\nNot starred\nNot starred\nNot starred\nNot starred\nNot starred\nSale   now on"
+    out = tidy(page)
+    assert out.count("Not starred") == 3 and "Sale now on" in out and "\n\n" not in out
+
+
+def test_repeat_limit_is_retried_with_sampling(monkeypatch):
+    import httpx
+    from agent.llm import OllamaLLM
+    llm, sent = OllamaLLM("m"), []
+
+    def post(payload):
+        sent.append(dict(payload["options"]))
+        if len(sent) == 1:
+            req = httpx.Request("POST", "http://x")
+            raise httpx.HTTPStatusError("Ollama error 500: prediction aborted, token repeat limit reached",
+                                        request=req, response=httpx.Response(500, request=req))
+        return {"message": {"content": "{}"}}
+    monkeypatch.setattr(llm, "_post", post)
+    assert llm.complete_json("s", "u") == "{}"
+    assert sent[0]["temperature"] == 0 and sent[1]["temperature"] > 0
+
+
+def test_security_and_payment_mail_is_never_suggested_for_deletion():
+    from agent.schemas import EmailList
+    rows = EmailList.model_validate({"rows": [
+        {"sender": "Google", "subject": "Someone added you as their recovery email", "delete": True, "reason": "notification"},
+        {"sender": "Store Card", "subject": "Your payment has processed", "delete": True, "reason": "spam"},
+        {"sender": "Nike", "subject": "Extra 25% off everything", "delete": True, "reason": "promotion"}]}).rows
+    assert [r.delete for r in rows] == [False, False, True] and rows[0].reason.startswith("Kept")

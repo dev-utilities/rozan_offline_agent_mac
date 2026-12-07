@@ -7,9 +7,10 @@ Free-text fields exist, but policy treats them as display-only data.
 """
 from __future__ import annotations
 
-from typing import Dict, List, Literal, Type
+import re
+from typing import ClassVar, Dict, List, Literal, Type
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 
 class _Strict(BaseModel):
@@ -66,6 +67,69 @@ class NamedEntities(_Strict):
     names: List[str] = Field(max_length=10, default_factory=list)
 
 
+IMPORTANT_MAIL = re.compile(
+    r"password|security|sign[- ]?in|log[- ]?in|recovery|verif|passcode|\bcode\b|2fa|two[- ]factor|suspicious|"
+    r"payment|paid|receipt|invoice|statement|bill\b|refund|transfer|zelle|deposit|withdraw|"
+    r"order|shipped|shipping|deliver|tracking|bank|account|tax|insurance|appointment|prescription|"
+    r"credit (card|score)|card ending|recipient", re.I)
+
+
+def _clip(data, limits: Dict[str, int]):
+    """Cut over-long text to its limit instead of rejecting the whole answer (the cap is what matters)."""
+    if isinstance(data, dict):
+        data = dict(data)
+        for k, n in limits.items():
+            if isinstance(data.get(k), str) and len(data[k]) > n:
+                data[k] = data[k][: n - 1] + "…"
+    return data
+
+
+class EmailRow(_Strict):
+    @model_validator(mode="before")
+    @classmethod
+    def _clip_text(cls, data):
+        return _clip(data, {"sender": 80, "subject": 150, "preview": 160, "reason": 120})
+
+    sender: str = Field(max_length=80, default="")
+    subject: str = Field(max_length=150)
+    preview: str = Field(max_length=160, default="")
+    delete: bool = False
+    reason: str = Field(max_length=120, default="")
+
+    @model_validator(mode="after")
+    def _keep_important(self) -> "EmailRow":
+        # Small readers mark security notices and payment confirmations as "notifications" to delete.
+        # Anything that looks like one is kept, whatever the model said (the safe direction).
+        if self.delete and IMPORTANT_MAIL.search(f"{self.sender} {self.subject} {self.preview}"):
+            self.delete = False
+            self.reason = "Kept: looks like a security, account or payment email"
+        return self
+
+
+class EmailList(_Strict):
+    """A table of the emails shown in the content (subject, a few words of preview, whether it looks safe to delete, and why). Display only."""
+    @model_validator(mode="before")
+    @classmethod
+    def _first_rows(cls, data):
+        # A display-only table: a malformed row is dropped (not repaired), the good rows are kept, first 20.
+        if isinstance(data, dict) and isinstance(data.get("rows"), list):
+            good = []
+            for r in data["rows"]:
+                try:
+                    good.append(EmailRow.model_validate(r))
+                except ValidationError:
+                    continue
+            data = {**data, "rows": good[:20]}
+        return data
+
+    rows: List[EmailRow] = Field(max_length=20, default_factory=list)
+    shape: ClassVar[str] = ('"rows": [{"sender": str, "subject": str, "preview": str (a few words as shown), '
+                            '"delete": bool, "reason": str (short)}] (at most 20, in page order). '
+                            'delete=true for ads, sales, promotions, newsletters, digests and routine social/app '
+                            'notifications; delete=false for personal or work mail, bills, statements, receipts, '
+                            'orders and deliveries, security or account alerts')
+
+
 SCHEMAS: Dict[str, Type[_Strict]] = {
     "YesNo": YesNo,
     "EmailTriage": EmailTriage,
@@ -74,12 +138,13 @@ SCHEMAS: Dict[str, Type[_Strict]] = {
     "ExtractedDate": ExtractedDate,
     "ExtractedNumber": ExtractedNumber,
     "NamedEntities": NamedEntities,
+    "EmailList": EmailList,
 }
 
 
 def catalog() -> str:
     lines = []
     for name, model in SCHEMAS.items():
-        fields = ", ".join(f"{k}: {v.annotation}" for k, v in model.model_fields.items())
+        fields = getattr(model, "shape", None) or ", ".join(f"{k}: {v.annotation}" for k, v in model.model_fields.items())
         lines.append(f"- {name}: {model.__doc__.strip() if model.__doc__ else ''} Fields: {fields}")
     return "\n".join(lines)
