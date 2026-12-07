@@ -39,6 +39,37 @@ def tidy(text: str) -> str:
     return "\n".join(out)
 
 
+def close_truncated(text: str) -> str:
+    """A reply cut off by the length cap ('{"rows":[{...},{...},{"sub'): keep everything up to the last
+    complete object and close the open brackets. Used only for list answers (tables), never for plans."""
+    start = text.find("{")
+    if start < 0:
+        return text
+    stack, in_str, esc, last_ok = [], False, False, None
+    for i, ch in enumerate(text[start:], start):
+        if in_str:
+            esc = (ch == "\\" and not esc)
+            if ch == '"' and not esc:
+                in_str = False
+            elif ch != "\\":
+                esc = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch in "[{":
+            stack.append(ch)
+        elif ch in "]}":
+            if not stack:
+                break
+            stack.pop()
+            if ch == "}":
+                last_ok = (i, list(stack))
+    if last_ok is None:
+        return text
+    i, open_ = last_ok
+    return text[start:i + 1] + "".join("]" if b == "[" else "}" for b in reversed(open_))
+
+
 class QuarantineError(Exception):
     pass
 
@@ -73,7 +104,12 @@ class QuarantinedReader:
         for attempt in range(self.retries + 1):
             text = self.llm.complete_json(system, user if attempt == 0 else user + f"\n\nYour previous reply was invalid: {last_err}. Return only the JSON object.")
             try:
-                obj = extract_json(text)
+                try:
+                    obj = extract_json(text)
+                except ValueError:
+                    if not getattr(model, "shape", None):
+                        raise
+                    obj = extract_json(close_truncated(text))     # a cut-off table: keep its complete rows
                 parsed = model.model_validate(obj)
                 # Only the validated fields survive. Anything else the model said is discarded here.
                 return Tainted(parsed.model_dump(), content.sources | {"quarantine"})

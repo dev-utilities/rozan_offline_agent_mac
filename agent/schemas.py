@@ -88,11 +88,11 @@ class EmailRow(_Strict):
     @model_validator(mode="before")
     @classmethod
     def _clip_text(cls, data):
-        return _clip(data, {"sender": 80, "subject": 150, "preview": 160, "reason": 120})
+        return _clip(data, {"sender": 80, "subject": 150, "preview": 90, "reason": 120})
 
     sender: str = Field(max_length=80, default="")
     subject: str = Field(max_length=150)
-    preview: str = Field(max_length=160, default="")
+    preview: str = Field(max_length=90, default="")
     delete: bool = False
     reason: str = Field(max_length=120, default="")
 
@@ -123,7 +123,7 @@ class EmailList(_Strict):
         return data
 
     rows: List[EmailRow] = Field(max_length=20, default_factory=list)
-    shape: ClassVar[str] = ('"rows": [{"sender": str, "subject": str, "preview": str (a few words as shown), '
+    shape: ClassVar[str] = ('"rows": [{"sender": str, "subject": str, "preview": str (at most 8 words), '
                             '"delete": bool, "reason": str (short)}] (at most 20, in page order). '
                             'delete=true for ads, sales, promotions, newsletters, digests and routine social/app '
                             'notifications; delete=false for personal or work mail, bills, statements, receipts, '

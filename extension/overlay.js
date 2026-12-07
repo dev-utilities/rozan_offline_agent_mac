@@ -30,6 +30,10 @@
   .label { position: fixed; display: none; max-width: 320px; padding: 4px 8px; border-radius: 6px; background: #e8833a;
            color: #fff; font: 600 12px/1.3 -apple-system, BlinkMacSystemFont, sans-serif; white-space: nowrap;
            overflow: hidden; text-overflow: ellipsis; }
+  .scan { position: fixed; left: 0; right: 0; height: 90px; display: none; pointer-events: none;
+          background: linear-gradient(180deg, rgba(232,131,58,0), rgba(232,131,58,.16), rgba(232,131,58,0));
+          animation: scan 1.6s ease-in-out infinite; }
+  @keyframes scan { 0% { top: 0; } 50% { top: calc(100% - 90px); } 100% { top: 0; } }
   .cursor.press svg { transform: scale(.85); transition: transform .1s; }
 </style>
 <div class="edge"></div>
@@ -37,9 +41,10 @@
 <div class="cursor"><svg width="22" height="22" viewBox="0 0 22 22"><path d="M3 2 L3 18 L7.5 13.8 L10.6 20.4 L13.4 19.1 L10.4 12.6 L16.6 12.4 Z"
   fill="#e8833a" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg></div>
 <div class="label"></div>
+<div class="scan"></div>
 <div class="bar"><span class="dot"></span><span>Rozan is working</span><kbd>Esc</kbd><button type="button">Stop</button></div>`;
   const $ = (s) => root.querySelector(s);
-  const bar = $('.bar'), edge = $('.edge'), cursor = $('.cursor'), ring = $('.ring'), label = $('.label');
+  const bar = $('.bar'), edge = $('.edge'), cursor = $('.cursor'), ring = $('.ring'), label = $('.label'), scan = $('.scan');
   let active = false;
   let pos = null;
 
@@ -56,11 +61,37 @@
   }, true);
 
   const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+
+  // While Rozan controls this tab, its favicon becomes Rozan's mark (an orange cursor), so the tab strip
+  // shows which tab is being driven. Pages like Gmail change their own icon, so it is re-applied; the
+  // page's own icons come back when the run ends.
+  const MARK = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+    + '<circle cx="16" cy="16" r="15" fill="#e8833a"/><path d="M11 7 L11 24 L15.2 20.2 L18 26 L20.6 24.8 L17.8 19 L23.4 18.8 Z"'
+    + ' fill="#fff" stroke="#fff" stroke-width="1" stroke-linejoin="round"/></svg>');
+  let markTimer = null;
+  const ownIcon = () => document.querySelector('link[data-rozan-mark]');
+  const applyMark = () => {
+    const head = document.head || document.documentElement;
+    if (!head) return;
+    for (const l of document.querySelectorAll('link[rel~="icon"]:not([data-rozan-mark])')) {
+      if (!l.dataset.rozanRel) { l.dataset.rozanRel = l.rel; l.rel = 'rozan-hidden-icon'; }
+    }
+    let m = ownIcon();
+    if (!m) { m = document.createElement('link'); m.rel = 'icon'; m.dataset.rozanMark = '1'; m.href = MARK; }
+    if (m !== head.lastElementChild) head.appendChild(m);
+  };
+  const mark = (on) => {
+    clearInterval(markTimer); markTimer = null;
+    if (on) { applyMark(); markTimer = setInterval(applyMark, 1500); return; }
+    const m = ownIcon(); if (m) m.remove();
+    for (const l of document.querySelectorAll('link[data-rozan-rel]')) { l.rel = l.dataset.rozanRel; delete l.dataset.rozanRel; }
+  };
   const api = {
-    show() { attach(); active = true; bar.style.display = 'flex'; edge.style.display = 'block'; return true; },
+    show() { attach(); active = true; bar.style.display = 'flex'; edge.style.display = 'block'; mark(true); return true; },
     hide() {
       active = false;
-      for (const el of [bar, edge, cursor, ring, label]) el.style.display = 'none';
+      mark(false);
+      for (const el of [bar, edge, cursor, ring, label, scan]) el.style.display = 'none';
       pos = null;
       return true;
     },
@@ -87,8 +118,23 @@
       await sleep(550);
       return true;
     },
+    // A step with no single target (reading the page, listing its controls): the cursor glides over the
+    // page, a soft band scans it, and the label says what is happening.
+    async status(text) {
+      api.show();
+      ring.style.display = 'none';
+      label.textContent = text;              // text, never HTML
+      Object.assign(label.style, { display: 'block', left: Math.max(4, innerWidth / 2 - 80) + 'px', top: '14px' });
+      scan.style.display = 'block';
+      const stops = [[innerWidth * 0.3, innerHeight * 0.3], [innerWidth * 0.65, innerHeight * 0.45], [innerWidth * 0.4, innerHeight * 0.6]];
+      if (!pos) { pos = [innerWidth / 2, innerHeight - 70]; cursor.style.transition = 'none';
+        cursor.style.transform = `translate(${pos[0]}px, ${pos[1]}px)`; cursor.getBoundingClientRect(); cursor.style.transition = ''; }
+      cursor.style.display = 'block';
+      for (const [x, y] of stops) { cursor.style.transform = `translate(${x}px, ${y}px)`; pos = [x, y]; await sleep(380); }
+      return true;
+    },
     async press() { cursor.classList.add('press'); await sleep(120); cursor.classList.remove('press'); return true; },
-    done() { ring.style.display = 'none'; label.style.display = 'none'; return true; },
+    done() { ring.style.display = 'none'; label.style.display = 'none'; scan.style.display = 'none'; return true; },
     // Hidden for a moment so a screenshot shows the page, not the overlay.
     async conceal(on) { host.style.visibility = on ? 'hidden' : 'visible'; if (on) await sleep(60); return true; },
   };

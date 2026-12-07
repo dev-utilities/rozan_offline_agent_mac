@@ -435,6 +435,15 @@ function pageType(text, submit) {
 
 const short = (s) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > 40 ? s.slice(0, 39) + '…' : s; };
 
+// A read-type step in a Rozan tab during a run: show the scanning cursor while it happens (cosmetic only;
+// outside Rozan's group nothing is drawn). The overlay is hidden again before the result is returned.
+async function withStatus(text, fn) {
+  const tab = await activeTab();
+  const mine = (await running()) && (await inRozanGroup(tab));
+  if (mine) await overlay(tab.id, 'status', [text]);
+  try { return await fn(tab); } finally { if (mine) await overlay(tab.id, 'done'); }
+}
+
 // ---- commands ---------------------------------------------------------------------------------
 const HANDLERS = {
   ping: async () => ({ pong: true, ...(await identity()) }),
@@ -452,14 +461,16 @@ const HANDLERS = {
     return (await chrome.tabs.query({})).map((t) => ({ id: t.id, url: t.url, title: t.title, active: t.active,
       incognito: t.incognito, rozan: mine.has(t.id) }));
   },
-  read: async ({ maxChars }) => inPage(pageRead, [maxChars || 30000]),
-  controls: async ({ limit }) => inPage(pageControls, [Math.min(limit || 80, 150)]),
+  read: async ({ maxChars }) => withStatus('Reading page…', (tab) => inPage(pageRead, [maxChars || 30000], tab)),
+  controls: async ({ limit }) => withStatus('Looking at buttons and fields…',
+    (tab) => inPage(pageControls, [Math.min(limit || 80, 150)], tab)),
   resolve: async ({ target, kind, index, ref, refName }) => {
     const tab = await actTab();
     return inPage(pageResolve, [String(target || ''), kind === 'field' ? 'field' : 'control', index ?? null,
       ref ? String(ref) : null, refName ?? null], tab);
   },
-  snapshot: async ({ limit }) => inPage(pageSnapshot, [Math.max(1, Math.min(limit || 120, 300))]),
+  snapshot: async ({ limit }) => withStatus('Looking at the page…',
+    (tab) => inPage(pageSnapshot, [Math.max(1, Math.min(limit || 120, 300))], tab)),
   click: async ({ label }) => {
     const tab = await actTab();
     const aim = await inPage(pageAim, ['control'], tab);

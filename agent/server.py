@@ -181,6 +181,7 @@ class Run:
     events: List[dict] = field(default_factory=list)
     approver: Optional[AsyncApprover] = None
     cancel: threading.Event = field(default_factory=threading.Event)
+    stopped_by: Optional[str] = None  # "app" (Stop in Rozan) or "browser: esc|button"
     settings: Dict[str, str] = field(default_factory=lambda: dict(modes.DEFAULTS))   # fixed when the run starts
 
     def pending(self) -> List[dict]:
@@ -190,7 +191,7 @@ class Run:
         return {
             "id": self.id, "plan_id": self.plan_id, "conversation_id": self.conversation_id,
             "goal": self.goal, "status": self.status, "started": self.started, "ended": self.ended,
-            "error": self.error, "pending_approvals": self.pending(),
+            "error": self.error, "pending_approvals": self.pending(), "stopped_by": self.stopped_by,
         }
 
     def to_dict(self) -> dict:
@@ -450,7 +451,7 @@ class AgentService:
         self.standby_reason = reason
         run = self.current_run
         if run is not None:
-            self.cancel_run(run.id)
+            self.cancel_run(run.id, by=f"standby ({reason[:120]})")
         self._emit_state()
         threading.Thread(target=self._free_models, daemon=True, name="standby-unload").start()
 
@@ -496,10 +497,16 @@ class AgentService:
         if self.paused:
             return None
         reason = None
+        if snap.get("pressure", 1) < 4:
+            self._pressure_strikes = 0
         if snap["used_percent"] >= limit:
             reason = f"Memory at {snap['used_percent']:.0f}% (limit {limit:.0f}%)"
         elif snap.get("pressure", 1) >= 4:
-            reason = "macOS reports critical memory pressure"
+            # A model working through a long page spikes pressure for a few seconds; only a spell that
+            # lasts (default 3 checks, ~15 s) stops the run.
+            self._pressure_strikes = getattr(self, "_pressure_strikes", 0) + 1
+            if self._pressure_strikes >= int(cfg.get("critical_pressure_checks", 3)):
+                reason = "macOS reports critical memory pressure"
         elif snap["swap_free_gb"] < min_swap:
             reason = f"No room left to swap ({snap['swap_free_gb']:.1f} GB of disk free for it)"
         if reason:
@@ -1114,7 +1121,7 @@ class AgentService:
             if status in ("error", "refused"):
                 self.last_error = error
             self.publish({"type": "run.end", "run_id": run.id, "plan_id": run.plan_id, "status": status,
-                          "error": error})
+                          "error": error, "stopped_by": run.stopped_by if status == "cancelled" else None})
             with self._run_lock:
                 self.current_run = None
             self._run_state(False)
@@ -1135,14 +1142,16 @@ class AgentService:
         if event.get("event") != "stop":
             return
         run = self.current_run
-        if run is not None and self.cancel_run(run.id):
+        if run is not None and self.cancel_run(run.id, by=f"browser: {event.get('how') or 'stop'}"):
             self._log(f"[browser] run {run.id} stopped from the browser ({event.get('how') or 'stop'})")
             self.publish({"type": "browser.stop", "run_id": run.id, "how": event.get("how") or "stop"})
 
-    def cancel_run(self, run_id: str) -> bool:
+    def cancel_run(self, run_id: str, by: str = "app") -> bool:
         run = self.runs[run_id]
         if run.status != "running":
             return False
+        run.stopped_by = by
+        self._log(f"[run] {run_id} stop requested by {by}")
         run.cancel.set()
         run.approver.close(by="cancel")
         return True

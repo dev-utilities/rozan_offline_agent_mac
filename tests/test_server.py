@@ -585,3 +585,15 @@ def test_stop_from_the_browser_cancels_the_run_and_run_state_is_reported(api):
         assert until(ws, "run.end")["status"] == "cancelled"
     assert service.registry.calls == []
     assert states == [True, False]
+
+
+def test_a_short_pressure_spike_does_not_stop_the_run(api):
+    _, service = api
+    snaps = iter([{"used_percent": 60, "swap_free_gb": 5, "pressure": 4}, {"used_percent": 60, "swap_free_gb": 5, "pressure": 4},
+                  {"used_percent": 60, "swap_free_gb": 5, "pressure": 1},
+                  {"used_percent": 60, "swap_free_gb": 5, "pressure": 4}, {"used_percent": 60, "swap_free_gb": 5, "pressure": 4},
+                  {"used_percent": 60, "swap_free_gb": 5, "pressure": 4}])
+    service.memory_reader = lambda: next(snaps)
+    service.top_apps_reader = lambda: []
+    assert [service.check_memory() for _ in range(5)] == [None] * 5 and not service.paused
+    assert service.check_memory() == "macOS reports critical memory pressure" and service.paused

@@ -92,7 +92,7 @@ def test_email_list_schema_is_capped_and_strict():
     with pytest.raises(ValidationError):
         EmailList.model_validate({"rows": [], "extra": 1})
     long = EmailList.model_validate({"rows": [{"subject": "x" * 500, "preview": "p" * 500}] * 30})
-    assert len(long.rows) == 20 and len(long.rows[0].subject) == 150 and len(long.rows[0].preview) == 160
+    assert len(long.rows) == 20 and len(long.rows[0].subject) == 150 and len(long.rows[0].preview) == 90
 
 
 def test_reader_input_is_tidied():
@@ -126,3 +126,30 @@ def test_security_and_payment_mail_is_never_suggested_for_deletion():
         {"sender": "Store Card", "subject": "Your payment has processed", "delete": True, "reason": "spam"},
         {"sender": "Nike", "subject": "Extra 25% off everything", "delete": True, "reason": "promotion"}]}).rows
     assert [r.delete for r in rows] == [False, False, True] and rows[0].reason.startswith("Kept")
+
+
+def test_tables_are_not_summarised_again():
+    from agent.executor import Executor
+    ex = Executor.__new__(Executor)
+    ex.request, ex.reader = "make me a table", None          # reader would crash if it were called
+    table = {"rows": [{"subject": "x" * 300}] * 5}
+    assert ex._readable(table, frozenset({"quarantine"})) is table
+
+
+def test_cut_off_table_keeps_its_complete_rows():
+    import json as _j
+    from agent.quarantine import close_truncated
+    cut = '{"rows":[{"subject":"a \\"q\\" }","delete":true},{"subject":"b","delete":false},{"subject":"c","del'
+    assert [r["subject"] for r in _j.loads(close_truncated(cut))["rows"]] == ['a "q" }', "b"]
+
+
+def test_cut_off_reader_reply_is_recovered_for_tables_only():
+    import pytest
+    from agent.fakes import FakeLLM
+    from agent.quarantine import QuarantinedReader, QuarantineError
+    from agent.tainted import taint
+    cut = '{"rows":[{"subject":"Sale","delete":true},{"subject":"Mo'
+    v = QuarantinedReader(FakeLLM([cut])).ask("q", taint("page", "browser.read"), "EmailList").value
+    assert [r["subject"] for r in v["rows"]] == ["Sale"]
+    with pytest.raises(QuarantineError):
+        QuarantinedReader(FakeLLM(['{"answer": "cut', '{"answer": "cut'])).ask("q", taint("p", "browser.read"), "Answer")

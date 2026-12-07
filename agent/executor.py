@@ -204,6 +204,8 @@ class Executor:
         written by the reader (no tools, display only), with the raw data kept for "Show details"."""
         if isinstance(value, dict) and isinstance(value.get("summary"), str):
             return {"answer": value["summary"], "details": value}
+        if isinstance(value, dict) and isinstance(value.get("rows"), list):
+            return value        # already a table made for display (e.g. EmailList); the app draws it
         text = value if isinstance(value, str) else json.dumps(value, default=str, indent=1)
         if len(text) <= 400 or not self.request:
             return value
