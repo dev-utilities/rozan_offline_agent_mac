@@ -18,7 +18,8 @@ and a policy enforced in code.
   (shell, send, click, type, trash, write) shows each step and its exact command first, and every risky
   step asks again while it runs.
 - Tools: files (read, write with backup, move to Trash), read-only shell, Gmail (IMAP), your **real
-  Chrome** through the Rozan Bridge extension (open, read, click/type by label), any app on screen through
+  Chrome** through the Rozan Bridge extension (open, read, snapshot, screenshot, click/type with real input in
+  its own "Rozan" tab group, with a visible cursor and a Stop bar), any app on screen through
   the macOS **Accessibility** API (read windows, press buttons, type into fields), Mac info (memory, disk,
   battery, busiest apps), keyboards / input languages.
 - Safety: per-task scope from your words only, provenance tags on every value, approval cards, a
@@ -68,6 +69,13 @@ The worst case of a fully fooled reader is a *wrong verdict on the item it read*
    When all are green, press **Start Rozan**. Setup is always available from the menu: *Rozan → Setup & Requirements…*
 4. Ask Rozan *"install your chrome extension"* to connect your browser. It asks for Accessibility permission
    the first time it needs to see other apps.
+
+Chrome extension permissions (since 0.5.0): `tabGroups` (Rozan's tabs live in an orange "Rozan" group; it clicks
+and types only there; drag a tab into the group to hand it over) and `debugger` (clicks and typing are sent as real
+input, so sites like Gmail respond; Chrome shows "Rozan Bridge started debugging this browser" while Rozan acts,
+and Rozan detaches when the run ends). While a run is going, Rozan's tabs show a **Stop** bar; Stop or **Esc**
+cancels the run. After updating the code, reload the extension: `chrome://extensions` → Rozan Bridge → ↻ (reload),
+then reload any open Rozan tabs.
 
 The app is not notarized by Apple yet. The first time, macOS may say it can't verify the developer: open
 **System Settings → Privacy & Security** and click **Open Anyway** next to Rozan.

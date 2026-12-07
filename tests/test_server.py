@@ -563,3 +563,25 @@ def test_planning_sends_live_progress_stages(policy, tmp_path):
                         break
     assert texts[0].startswith("Planning with") and "nuke.all" in texts[-1]
     assert r.json()["turn"]["plan"]["goal"] == CLEANUP_PLAN["goal"]
+
+
+def test_stop_from_the_browser_cancels_the_run_and_run_state_is_reported(api):
+    """Stop/Esc on a Rozan tab arrives as a bridge event and cancels the current run; the extension is told
+    when runs start and end so it shows the Stop bar only while one is going."""
+    client, service = api
+    states = []
+    service.on_run_state = states.append
+    service.browser_event("inst", {"event": "stop", "how": "esc"})      # nothing running: nothing happens
+    cid, turn = plan(client)
+    with client.websocket_connect("/events", headers=WS) as ws:
+        hello(ws)
+        client.post(f"/plan/{turn['plan_id']}/run", headers=H)
+        until(ws, "approval.request")
+        assert states == [True]
+        service.browser_event("inst", {"event": "something-else"})       # ignored
+        assert service.current_run is not None
+        service.browser_event("inst", {"event": "stop", "how": "esc"})
+        assert until(ws, "approval.resolved")["by"] == "cancel"
+        assert until(ws, "run.end")["status"] == "cancelled"
+    assert service.registry.calls == []
+    assert states == [True, False]

@@ -43,6 +43,7 @@ chrome.alarms.onAlarm.addListener((a) => { if (a.name === 'reconnect') connect()
 connect();
 
 async function onMessage(msg) {
+  if (msg && typeof msg.event === 'string' && typeof msg.id === 'undefined') return onAgentEvent(msg);
   if (!msg || typeof msg.id === 'undefined') return;
   const handler = HANDLERS[msg.cmd];
   try {
@@ -69,8 +70,129 @@ function waitLoaded(tabId, timeoutMs = 20000) {
   });
 }
 
-async function inPage(func, args = []) {
+// ---- Rozan's tab group ----------------------------------------------------------------------------
+// Tabs Rozan opens go into a "Rozan" tab group. Clicking and typing happen only in tabs of that group; the
+// owner can hand Rozan a tab by dragging it into the group, and take it back by dragging it out.
+const GROUP_TITLE = 'Rozan';
+const GROUP_COLOR = 'orange';
+const NOT_IN_GROUP = 'Rozan only clicks and types in tabs of its own "Rozan" tab group. Open the page through ' +
+  'Rozan, or drag this tab into the Rozan group first.';
+
+async function addToGroup(tab) {
+  const [g] = await chrome.tabGroups.query({ title: GROUP_TITLE, windowId: tab.windowId });
+  if (g) {
+    await chrome.tabs.group({ tabIds: [tab.id], groupId: g.id });
+    if (g.collapsed) await chrome.tabGroups.update(g.id, { collapsed: false });
+    return g.id;
+  }
+  const id = await chrome.tabs.group({ tabIds: [tab.id], createProperties: { windowId: tab.windowId } });
+  await chrome.tabGroups.update(id, { title: GROUP_TITLE, color: GROUP_COLOR, collapsed: false });
+  return id;
+}
+
+async function inRozanGroup(tab) {
+  if (!tab || typeof tab.groupId !== 'number' || tab.groupId < 0) return false;
+  try { return (await chrome.tabGroups.get(tab.groupId)).title === GROUP_TITLE; } catch (e) { return false; }
+}
+
+async function rozanTabs() {
+  const groups = await chrome.tabGroups.query({ title: GROUP_TITLE });
+  const tabs = [];
+  for (const g of groups) tabs.push(...(await chrome.tabs.query({ groupId: g.id })));
+  return tabs;
+}
+
+// The tab Rozan may act in: the active tab, and only if it is in Rozan's group.
+async function actTab() {
   const tab = await activeTab();
+  if (!(await inRozanGroup(tab))) throw new Error(NOT_IN_GROUP);
+  return tab;
+}
+
+// ---- run state and the Stop overlay -------------------------------------------------------------------
+// The agent says when a run starts and ends. While one runs, Rozan's tabs show a Stop bar (and Esc stops).
+async function running() {
+  try { return !!(await chrome.storage.session.get('running')).running; } catch (e) { return false; }
+}
+
+// Calls a function of overlay.js in a tab. The overlay is cosmetic: a failure never blocks an action.
+async function overlay(tabId, fn, args = []) {
+  try {
+    await chrome.scripting.executeScript({ target: { tabId }, files: ['overlay.js'] });
+    const [r] = await chrome.scripting.executeScript({
+      target: { tabId }, args: [fn, args],
+      func: (f, a) => (window.__rozan && window.__rozan[f] ? window.__rozan[f](...a) : null),
+    });
+    return r ? r.result : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+async function onAgentEvent(msg) {
+  if (msg.event !== 'run') return;
+  const on = !!msg.active;
+  await chrome.storage.session.set({ running: on });
+  for (const t of await rozanTabs()) {
+    if (on) await overlay(t.id, 'show'); else await overlay(t.id, 'hide');
+  }
+  if (!on) await releaseAll();
+}
+
+// A page reload or navigation wipes the overlay; put it back while a run is going.
+chrome.tabs.onUpdated.addListener(async (tabId, info, tab) => {
+  if (info.status === 'complete' && (await running()) && (await inRozanGroup(tab))) overlay(tabId, 'show');
+});
+
+// Stop / Esc in a Rozan tab. Accepted only from this extension's own overlay in a Rozan tab.
+chrome.runtime.onMessage.addListener((m, sender) => {
+  if (sender.id !== chrome.runtime.id || !sender.tab || !m || m.rozan !== 'stop') return;
+  (async () => {
+    if (!(await inRozanGroup(sender.tab)) || !(await running())) return;
+    if (port) port.postMessage({ event: 'stop', how: m.how === 'esc' ? 'esc' : 'button' });
+    for (const t of await rozanTabs()) overlay(t.id, 'hide');
+    await releaseAll();
+  })();
+});
+
+// ---- real input through the Chrome DevTools Protocol --------------------------------------------------
+// Many sites (Gmail among them) ignore synthetic DOM events, so clicks and typing go through
+// chrome.debugger as real mouse and keyboard input. Chrome shows its "started debugging this browser" bar
+// while Rozan is attached; Rozan attaches only to tabs of its own group and detaches when the run ends.
+// If attaching fails (DevTools already open on the tab, a page Chrome protects), it falls back to DOM events.
+const attached = new Set();
+chrome.debugger.onDetach.addListener((src) => { if (src.tabId) attached.delete(src.tabId); });
+
+async function cdp(tabId, method, params = {}) {
+  if (!attached.has(tabId)) {
+    await chrome.debugger.attach({ tabId }, '1.3');
+    attached.add(tabId);
+  }
+  return chrome.debugger.sendCommand({ tabId }, method, params);
+}
+
+async function realClick(tabId, x, y) {
+  const at = { x, y };
+  await cdp(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', ...at });
+  await cdp(tabId, 'Input.dispatchMouseEvent', { type: 'mousePressed', ...at, button: 'left', buttons: 1, clickCount: 1 });
+  await cdp(tabId, 'Input.dispatchMouseEvent', { type: 'mouseReleased', ...at, button: 'left', buttons: 0, clickCount: 1 });
+}
+
+async function realKey(tabId, key, code, keyCode, text) {
+  const k = { key, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode };
+  await cdp(tabId, 'Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...k, ...(text ? { text, unmodifiedText: text } : {}) });
+  await cdp(tabId, 'Input.dispatchKeyEvent', { type: 'keyUp', ...k });
+}
+
+async function releaseAll() {
+  for (const tabId of Array.from(attached)) {
+    attached.delete(tabId);
+    try { await chrome.debugger.detach({ tabId }); } catch (e) { /* already gone */ }
+  }
+}
+
+async function inPage(func, args = [], tab = null) {
+  tab = tab || await activeTab();
   const [res] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func, args });
   if (res && res.result && res.result.__error) throw new Error(res.result.__error);
   return res ? res.result : null;
@@ -82,8 +204,9 @@ function pageRead(maxChars) {
 }
 
 // Find a visible control by its label: aria-label, tooltip, placeholder, title, or visible text.
-// Marks the match with data-pa-target so a later click/type acts on exactly what was checked.
-function pageResolve(target, kind, index) {
+// Keeps the match (in the extension's isolated world, out of the page's reach) so a later click/type acts
+// on exactly what was checked.
+function pageResolve(target, kind, index, ref, refName) {
   const norm = (s) => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
   const want = norm(target);
   const sel = kind === 'field'
@@ -100,19 +223,34 @@ function pageResolve(target, kind, index) {
     const st = getComputedStyle(el);
     return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none';
   };
+  window.__rozanTarget = null;
+  if (ref) {
+    // An element from browser.snapshot, picked by the owner. It must still be there, visible, and still
+    // carry the name it had when the owner picked it.
+    const el = window.__rozanRefs && window.__rozanRefs.get(ref);
+    if (!el || !el.isConnected || !visible(el)) return { __error: 'element ' + ref + ' is no longer on the page; take a new snapshot' };
+    const now = window.__rozanNameOf(el);
+    if (refName !== null && refName !== undefined && norm(now) !== norm(refName)) {
+      return { __error: 'element ' + ref + ' changed since the snapshot; take a new snapshot' };
+    }
+    window.__rozanTarget = el;
+    const r = el.getBoundingClientRect();
+    return { ref, tag: el.tagName.toLowerCase(), role: el.getAttribute('role') || '', label: now.slice(0, 120),
+      href: el.href || el.closest('a')?.href || '', matches: 1,
+      rect: [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)], page: location.href };
+  }
   const all = Array.from(document.querySelectorAll(sel)).filter(visible);
   let matches = all.filter((el) => norm(labelOf(el)) === want);
   if (!matches.length) matches = all.filter((el) => norm(labelOf(el)).startsWith(want));
   // keep the innermost element when a container and its child share a label
   matches = matches.filter((el) => !matches.some((o) => o !== el && el.contains(o)));
-  document.querySelectorAll('[data-pa-target]').forEach((el) => el.removeAttribute('data-pa-target'));
   if (!matches.length) return { __error: 'no visible ' + (kind === 'field' ? 'field' : 'control') + ' labelled "' + target + '"' };
   if (matches.length > 1 && (index === null || index === undefined)) {
     return { __error: matches.length + ' controls are labelled "' + target + '"; the plan must say which one (index)' };
   }
   const el = matches[index || 0];
   if (!el) return { __error: 'index ' + index + ' is out of range (' + matches.length + ' matches)' };
-  el.setAttribute('data-pa-target', '1');
+  window.__rozanTarget = el;
   const r = el.getBoundingClientRect();
   return {
     tag: el.tagName.toLowerCase(), role: el.getAttribute('role') || '', label: labelOf(el).slice(0, 120),
@@ -158,19 +296,124 @@ function pageControls(limit) {
   return out;
 }
 
+// Scrolls the checked element into view and returns where Rozan would click it. Refuses when something
+// else covers that point, so a page cannot slide another control under the cursor.
+function pageAim(kind) {
+  const el = window.__rozanTarget;
+  if (!el) return { __error: 'the checked ' + kind + ' is gone; nothing done' };
+  el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+  const rects = Array.from(el.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
+  const r = rects[0] || el.getBoundingClientRect();
+  const x = Math.round(r.left + Math.min(r.width / 2, Math.max(4, r.width - 4)));
+  const y = Math.round(r.top + r.height / 2);
+  const within = (a, b) => { for (let n = b; n; n = n.parentNode || n.host) if (n === a) return true; return false; };
+  let hit = document.elementFromPoint(x, y);
+  while (hit && hit.shadowRoot) {
+    const inner = hit.shadowRoot.elementFromPoint(x, y);
+    if (!inner || inner === hit) break;
+    hit = inner;
+  }
+  const ok = hit && (within(el, hit) || within(hit, el) && getComputedStyle(el).pointerEvents === 'none' ||
+                     (hit.closest && hit.closest('label') && hit.closest('label').control === el));
+  if (!ok) return { __error: 'the ' + kind + ' is covered by something else on the page; nothing done' };
+  return { x, y, rect: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)] };
+}
+
+// Structured page read: the visible interactive elements, each with a ref ("e12") that stays with the element
+// for the life of the page, so a later click acts on exactly the element the owner picked. Names are
+// UNTRUSTED page text. The ref -> element map lives in the extension's isolated world, out of the page's
+// reach; resolve also re-checks the element's name, and every click/type is still approved.
+function pageSnapshot(limit) {
+  const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
+  const visible = (el) => {
+    const r = el.getBoundingClientRect();
+    const st = getComputedStyle(el);
+    return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none';
+  };
+  const ROLE_OF = { A: 'link', BUTTON: 'button', SELECT: 'combobox', TEXTAREA: 'textbox', SUMMARY: 'button' };
+  const roleOf = (el) => {
+    const r = el.getAttribute('role');
+    if (r) return r;
+    if (el.tagName === 'INPUT') {
+      const t = (el.type || 'text').toLowerCase();
+      return { checkbox: 'checkbox', radio: 'radio', submit: 'button', button: 'button', reset: 'button',
+               range: 'slider', search: 'searchbox' }[t] || 'textbox';
+    }
+    if (el.isContentEditable) return 'textbox';
+    return ROLE_OF[el.tagName] || 'button';
+  };
+  const isField = (role) => ['textbox', 'searchbox', 'combobox'].includes(role);
+  const nameOf = (el, field) => {
+    const by = el.getAttribute('aria-labelledby');
+    const lb = by ? by.split(/\s+/).map((id) => document.getElementById(id)?.innerText || '').join(' ') : '';
+    const lab = el.id ? document.querySelector('label[for="' + CSS.escape(el.id) + '"]') : el.closest('label');
+    return norm(el.getAttribute('aria-label') || lb || el.getAttribute('data-tooltip') || el.getAttribute('placeholder') ||
+      (lab && lab.innerText) || el.getAttribute('title') || el.getAttribute('alt') || el.getAttribute('name') ||
+      (field ? '' : el.innerText) || (el.type !== 'password' ? el.value : '') || '').slice(0, 120);
+  };
+  const sel = 'a[href],button,input:not([type=hidden]),textarea,select,summary,[contenteditable=""],[contenteditable=true],' +
+    '[role=button],[role=link],[role=checkbox],[role=radio],[role=menuitem],[role=tab],[role=option],[role=switch],' +
+    '[role=textbox],[role=combobox],[role=searchbox],[tabindex]:not([tabindex="-1"])';
+  window.__rozanRefSeq = window.__rozanRefSeq || 0;
+  window.__rozanRefs = window.__rozanRefs || new Map();       // ref -> element
+  window.__rozanRefOf = window.__rozanRefOf || new WeakMap(); // element -> ref
+  window.__rozanNameOf = (el) => nameOf(el, isField(roleOf(el)));
+  for (const [k, v] of window.__rozanRefs) if (!v.isConnected) window.__rozanRefs.delete(k);
+  const out = [];
+  for (const el of document.querySelectorAll(sel)) {
+    if (out.length >= limit) break;
+    if (!visible(el)) continue;
+    const role = roleOf(el);
+    const name = nameOf(el, isField(role));
+    if (!name && !isField(role)) continue;
+    let ref = window.__rozanRefOf.get(el);
+    if (!ref) { ref = 'e' + (++window.__rozanRefSeq); window.__rozanRefOf.set(el, ref); window.__rozanRefs.set(ref, el); }
+    const r = el.getBoundingClientRect();
+    const item = { ref, role, name };
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true') item.disabled = true;
+    const checked = el.type === 'checkbox' || el.type === 'radio' ? el.checked : el.getAttribute('aria-checked');
+    if (checked !== null && checked !== undefined) item.checked = checked === true || checked === 'true';
+    if (isField(role) && el.type !== 'password') item.value = norm(el.value || (el.isContentEditable ? el.innerText : '')).slice(0, 80);
+    item.in_view = r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;
+    out.push(item);
+  }
+  return { url: location.href, title: document.title, elements: out };
+}
+
 function pageClick() {
-  const el = document.querySelector('[data-pa-target]');
+  const el = window.__rozanTarget;
   if (!el) return { __error: 'the checked control is gone; nothing clicked' };
-  el.removeAttribute('data-pa-target');
+  window.__rozanTarget = null;
   el.scrollIntoView({ block: 'center' });
   el.click();
   return { clicked: true };
 }
 
-function pageType(text, submit) {
-  const el = document.querySelector('[data-pa-target]');
+// Focuses the checked field and selects what is in it, so real typing replaces it.
+function pageFocusSelect() {
+  const el = window.__rozanTarget;
   if (!el) return { __error: 'the checked field is gone; nothing typed' };
-  el.removeAttribute('data-pa-target');
+  el.focus();
+  if (typeof el.select === 'function' && /^(INPUT|TEXTAREA)$/.test(el.tagName)) el.select();
+  else if (el.isContentEditable) {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const sel = getSelection(); sel.removeAllRanges(); sel.addRange(range);
+  }
+  const a = document.activeElement;
+  return { focused: a === el || el.contains(a), empty: !(el.value || el.innerText || '').length };
+}
+
+function pageFieldValue() {
+  const el = window.__rozanTarget;
+  if (!el) return null;
+  return el.isContentEditable ? el.innerText : el.value;
+}
+
+function pageType(text, submit) {
+  const el = window.__rozanTarget;
+  if (!el) return { __error: 'the checked field is gone; nothing typed' };
+  window.__rozanTarget = null;
   el.focus();
   if (el.isContentEditable) {
     document.execCommand('selectAll', false);
@@ -190,6 +433,8 @@ function pageType(text, submit) {
   return { typed: text.length, submitted: !!submit };
 }
 
+const short = (s) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > 40 ? s.slice(0, 39) + '…' : s; };
+
 // ---- commands ---------------------------------------------------------------------------------
 const HANDLERS = {
   ping: async () => ({ pong: true, ...(await identity()) }),
@@ -197,17 +442,76 @@ const HANDLERS = {
     if (!/^https?:\/\//i.test(url || '')) throw new Error('only http(s) URLs');
     const tab = await chrome.tabs.create({ url, active: true });
     await waitLoaded(tab.id);
+    try { await addToGroup(tab); } catch (e) { /* groups unsupported (e.g. some Chromium forks): still open */ }
+    if (await running()) await overlay(tab.id, 'show');
     const t = await chrome.tabs.get(tab.id);
-    return { tabId: t.id, url: t.url, title: t.title };
+    return { tabId: t.id, url: t.url, title: t.title, group: await inRozanGroup(t) };
   },
-  tabs: async () => (await chrome.tabs.query({})).map((t) => ({ id: t.id, url: t.url, title: t.title, active: t.active, incognito: t.incognito })),
+  tabs: async () => {
+    const mine = new Set((await rozanTabs()).map((t) => t.id));
+    return (await chrome.tabs.query({})).map((t) => ({ id: t.id, url: t.url, title: t.title, active: t.active,
+      incognito: t.incognito, rozan: mine.has(t.id) }));
+  },
   read: async ({ maxChars }) => inPage(pageRead, [maxChars || 30000]),
-  resolve: async ({ target, kind, index }) => inPage(pageResolve, [String(target || ''), kind === 'field' ? 'field' : 'control', index ?? null]),
   controls: async ({ limit }) => inPage(pageControls, [Math.min(limit || 80, 150)]),
-  click: async () => { const r = await inPage(pageClick); await new Promise((ok) => setTimeout(ok, 800)); return r; },
-  type: async ({ text, submit }) => inPage(pageType, [String(text || ''), !!submit]),
+  resolve: async ({ target, kind, index, ref, refName }) => {
+    const tab = await actTab();
+    return inPage(pageResolve, [String(target || ''), kind === 'field' ? 'field' : 'control', index ?? null,
+      ref ? String(ref) : null, refName ?? null], tab);
+  },
+  snapshot: async ({ limit }) => inPage(pageSnapshot, [Math.max(1, Math.min(limit || 120, 300))]),
+  click: async ({ label }) => {
+    const tab = await actTab();
+    const aim = await inPage(pageAim, ['control'], tab);
+    await overlay(tab.id, 'point', [aim.rect, aim.x, aim.y, 'Clicking ' + short(label)]);
+    const at = await inPage(pageAim, ['control'], tab);          // again: the page may have moved meanwhile
+    await overlay(tab.id, 'press');
+    let method = 'cdp';
+    try {
+      await realClick(tab.id, at.x, at.y);
+      await inPage(() => { window.__rozanTarget = null; }, [], tab);
+    } catch (e) {
+      method = 'dom';
+      await inPage(pageClick, [], tab);
+    }
+    await overlay(tab.id, 'done');
+    await new Promise((ok) => setTimeout(ok, 800));
+    return { clicked: true, method };
+  },
+  type: async ({ text, submit, label }) => {
+    const tab = await actTab();
+    text = String(text || '');
+    const aim = await inPage(pageAim, ['field'], tab);
+    await overlay(tab.id, 'point', [aim.rect, aim.x, aim.y, 'Typing in ' + short(label)]);
+    const at = await inPage(pageAim, ['field'], tab);
+    let method = 'cdp';
+    try {
+      await realClick(tab.id, at.x, at.y);
+      const f = await inPage(pageFocusSelect, [], tab);
+      if (!f.focused) throw new Error('field did not take focus');
+      if (text) await cdp(tab.id, 'Input.insertText', { text });
+      else if (!f.empty) await realKey(tab.id, 'Backspace', 'Backspace', 8);
+      const now = await inPage(pageFieldValue, [], tab);
+      if (text && (now === null || !String(now).includes(text))) throw new Error('text did not arrive');
+      if (submit) await realKey(tab.id, 'Enter', 'Enter', 13, '\r');
+      await inPage(() => { window.__rozanTarget = null; }, [], tab);
+    } catch (e) {
+      if (!attached.has(tab.id) || String(e.message || e).includes('did not')) {
+        method = 'dom';                                    // no debugger, or the field ignored real input
+        await inPage(pageType, [text, !!submit], tab);
+      } else throw e;
+    }
+    await overlay(tab.id, 'done');
+    return { typed: text.length, submitted: !!submit, method };
+  },
   screenshot: async () => {
     const tab = await activeTab();
-    return { dataUrl: await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' }), url: tab.url };
+    const mine = await inRozanGroup(tab);
+    if (mine) await overlay(tab.id, 'conceal', [true]);      // the page, not Rozan's cursor and Stop bar
+    try {
+      return { dataUrl: await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' }), url: tab.url, title: tab.title, rozan: mine };
+    } finally {
+      if (mine) await overlay(tab.id, 'conceal', [false]);
+    }
   },
 };

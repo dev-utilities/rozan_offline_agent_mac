@@ -7,6 +7,11 @@ prefix, label, or browser name); if several are connected and none is named, the
 
 The socket lives in ~/.personal_agent (directory mode 700, socket mode 600), so only the owner's
 processes can connect. Only `agent/tools/browser.py` may call `Bridge.call` (enforced by a test).
+
+Besides replies, the extension may send one kind of event: `{"event": "stop"}`, when the owner presses
+the Stop button or Esc on a Rozan tab. It can only stop work, never start any. The agent in turn tells
+every connected browser when a run starts and ends (`notify`), so the extension shows its Stop overlay
+only while Rozan is working.
 """
 from __future__ import annotations
 
@@ -18,7 +23,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 HOME = Path(os.environ.get("AGENT_HOME", "~/.personal_agent")).expanduser()
 SOCKET_PATH = HOME / "bridge.sock"
@@ -51,6 +56,9 @@ class Bridge:
         self._pending: Dict[int, dict] = {}
         self._events: Dict[int, threading.Event] = {}
         self._labels: Dict[str, str] = {}
+        # Called with (instance_id, event) for each event a browser sends. Set by the server.
+        self.on_event: Optional[Callable[[str, dict], None]] = None
+        self._last_notice: Optional[bytes] = None      # repeated to a browser that (re)connects mid-run
         if labels_path is not None and labels_path.exists():
             try:
                 self._labels = dict(json.loads(labels_path.read_text()))
@@ -124,6 +132,15 @@ class Bridge:
                             old.conn.close()
                         except OSError:
                             pass
+                    if self._last_notice:
+                        try:
+                            with inst.wlock:
+                                conn.sendall(self._last_notice)
+                        except OSError:
+                            pass
+                    continue
+                if "event" in msg and "id" not in msg:
+                    self._event(inst, msg)
                     continue
                 mid = msg.get("id")
                 if mid in self._events:
@@ -136,6 +153,31 @@ class Bridge:
                         del self._instances[inst.id]
             for ev in list(self._events.values()):
                 ev.set()                      # wake callers; the ones for this browser see no reply
+
+    EVENTS = ("stop",)
+
+    def _event(self, inst: Optional[Instance], msg: dict) -> None:
+        name = str(msg.get("event"))
+        if inst is None or name not in self.EVENTS or self.on_event is None:
+            return                                # unknown events and unannounced senders are ignored
+        try:
+            self.on_event(inst.id, {"event": name, "how": str(msg.get("how") or "")[:20]})
+        except Exception:
+            pass
+
+    def notify(self, event: dict) -> None:
+        """Tell every connected browser something that needs no answer (run started / ended).
+        Best effort: a browser that went away simply misses it."""
+        line = (json.dumps(event) + "\n").encode()
+        self._last_notice = line
+        with self._lock:
+            insts = list(self._instances.values())
+        for i in insts:
+            try:
+                with i.wlock:
+                    i.conn.sendall(line)
+            except OSError:
+                pass
 
     # ---- browsers -------------------------------------------------------------------------------
     def browsers(self) -> List[dict]:

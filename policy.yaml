@@ -70,6 +70,7 @@ tools:
   browser.screenshot: {allow_sources: [user, planner],                       approval: false}
   browser.list:  {allow_sources: [user, planner],                            approval: false}
   browser.controls: {allow_sources: [user, planner],                         approval: false}
+  browser.snapshot: {allow_sources: [user, planner],                         approval: false}
 
 # Models. The fast one does everyday work. The careful one is started only when code decides a task
 # needs it (open-ended request, a high-risk tool, a plan outside the task's scope, or an invalid first
