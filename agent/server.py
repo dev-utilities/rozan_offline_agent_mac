@@ -310,6 +310,9 @@ class AgentService:
         from .memory import top_apps as _top_apps
         self.top_apps_reader = _top_apps
         self.browser_ready: Callable[[], bool] = lambda: True    # the real service checks the Chrome bridge
+        # Told when a run starts (True) or ends (False); the real service tells the Chrome extension, which
+        # shows its Stop overlay on Rozan's tabs only while a run is going.
+        self.on_run_state: Callable[[bool], None] = lambda active: None
         # Installed models [{"name", "size_gb"}] and a client factory (name, think) -> LLM; the real service
         # asks Ollama. Empty/None means only the configured planner is available.
         self.model_lister: Callable[[], List[dict]] = lambda: []
@@ -1038,6 +1041,7 @@ class AgentService:
         self.publish({"type": "run.start", "run_id": run.id, "plan_id": plan_id, "conversation_id": cid,
                       "goal": plan.goal})
         self._emit_state()
+        self._run_state(True)
         self._worker.submit(self._execute, run, plan)
         return run
 
@@ -1084,10 +1088,27 @@ class AgentService:
                           "error": error})
             with self._run_lock:
                 self.current_run = None
+            self._run_state(False)
             conv = self.conversations.get(run.conversation_id)
             if conv is not None:
                 self._save(conv)
             self._emit_state()
+
+    def _run_state(self, active: bool) -> None:
+        try:
+            self.on_run_state(active)
+        except Exception:
+            pass
+
+    def browser_event(self, instance_id: str, event: dict) -> None:
+        """An event from a browser extension. Only "stop" exists: the owner pressed Stop or Esc on a Rozan
+        tab, so the current run stops (its pending approval is denied). It never starts anything."""
+        if event.get("event") != "stop":
+            return
+        run = self.current_run
+        if run is not None and self.cancel_run(run.id):
+            self._log(f"[browser] run {run.id} stopped from the browser ({event.get('how') or 'stop'})")
+            self.publish({"type": "browser.stop", "run_id": run.id, "how": event.get("how") or "stop"})
 
     def cancel_run(self, run_id: str) -> bool:
         run = self.runs[run_id]
@@ -1302,6 +1323,8 @@ def build_service(policy: Policy, *, fake: bool = False, audit_path: Path = AUDI
                         fast, fast, audit_path, store_dir=store_dir, planner_model=fast_name,
                         reader_model=fast_name, scoper=Scoper(fast), models=models)
     svc.browser_ready = lambda: get_bridge().connected()
+    get_bridge().on_event = svc.browser_event
+    svc.on_run_state = lambda active: get_bridge().notify({"event": "run", "active": bool(active)})
     keep = os.environ.get("AGENT_KEEP_ALIVE", "1m")
     svc.llm_factory = lambda name, think, keep_alive=None: OllamaLLM(name, url=url, keep_alive=keep_alive or keep,
                                                                     think=think)

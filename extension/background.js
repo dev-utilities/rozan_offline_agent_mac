@@ -43,6 +43,7 @@ chrome.alarms.onAlarm.addListener((a) => { if (a.name === 'reconnect') connect()
 connect();
 
 async function onMessage(msg) {
+  if (msg && typeof msg.event === 'string' && typeof msg.id === 'undefined') return onAgentEvent(msg);
   if (!msg || typeof msg.id === 'undefined') return;
   const handler = HANDLERS[msg.cmd];
   try {
@@ -69,8 +70,96 @@ function waitLoaded(tabId, timeoutMs = 20000) {
   });
 }
 
-async function inPage(func, args = []) {
+// ---- Rozan's tab group ----------------------------------------------------------------------------
+// Tabs Rozan opens go into a "Rozan" tab group. Clicking and typing happen only in tabs of that group; the
+// owner can hand Rozan a tab by dragging it into the group, and take it back by dragging it out.
+const GROUP_TITLE = 'Rozan';
+const GROUP_COLOR = 'orange';
+const NOT_IN_GROUP = 'Rozan only clicks and types in tabs of its own "Rozan" tab group. Open the page through ' +
+  'Rozan, or drag this tab into the Rozan group first.';
+
+async function addToGroup(tab) {
+  const [g] = await chrome.tabGroups.query({ title: GROUP_TITLE, windowId: tab.windowId });
+  if (g) {
+    await chrome.tabs.group({ tabIds: [tab.id], groupId: g.id });
+    if (g.collapsed) await chrome.tabGroups.update(g.id, { collapsed: false });
+    return g.id;
+  }
+  const id = await chrome.tabs.group({ tabIds: [tab.id], createProperties: { windowId: tab.windowId } });
+  await chrome.tabGroups.update(id, { title: GROUP_TITLE, color: GROUP_COLOR, collapsed: false });
+  return id;
+}
+
+async function inRozanGroup(tab) {
+  if (!tab || typeof tab.groupId !== 'number' || tab.groupId < 0) return false;
+  try { return (await chrome.tabGroups.get(tab.groupId)).title === GROUP_TITLE; } catch (e) { return false; }
+}
+
+async function rozanTabs() {
+  const groups = await chrome.tabGroups.query({ title: GROUP_TITLE });
+  const tabs = [];
+  for (const g of groups) tabs.push(...(await chrome.tabs.query({ groupId: g.id })));
+  return tabs;
+}
+
+// The tab Rozan may act in: the active tab, and only if it is in Rozan's group.
+async function actTab() {
   const tab = await activeTab();
+  if (!(await inRozanGroup(tab))) throw new Error(NOT_IN_GROUP);
+  return tab;
+}
+
+// ---- run state and the Stop overlay -------------------------------------------------------------------
+// The agent says when a run starts and ends. While one runs, Rozan's tabs show a Stop bar (and Esc stops).
+async function running() {
+  try { return !!(await chrome.storage.session.get('running')).running; } catch (e) { return false; }
+}
+
+// Calls a function of overlay.js in a tab. The overlay is cosmetic: a failure never blocks an action.
+async function overlay(tabId, fn, args = []) {
+  try {
+    await chrome.scripting.executeScript({ target: { tabId }, files: ['overlay.js'] });
+    const [r] = await chrome.scripting.executeScript({
+      target: { tabId }, args: [fn, args],
+      func: (f, a) => (window.__rozan && window.__rozan[f] ? window.__rozan[f](...a) : null),
+    });
+    return r ? r.result : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+async function onAgentEvent(msg) {
+  if (msg.event !== 'run') return;
+  const on = !!msg.active;
+  await chrome.storage.session.set({ running: on });
+  for (const t of await rozanTabs()) {
+    if (on) await overlay(t.id, 'show'); else await overlay(t.id, 'hide');
+  }
+  if (!on) await releaseAll();
+}
+
+// A page reload or navigation wipes the overlay; put it back while a run is going.
+chrome.tabs.onUpdated.addListener(async (tabId, info, tab) => {
+  if (info.status === 'complete' && (await running()) && (await inRozanGroup(tab))) overlay(tabId, 'show');
+});
+
+// Stop / Esc in a Rozan tab. Accepted only from this extension's own overlay in a Rozan tab.
+chrome.runtime.onMessage.addListener((m, sender) => {
+  if (sender.id !== chrome.runtime.id || !sender.tab || !m || m.rozan !== 'stop') return;
+  (async () => {
+    if (!(await inRozanGroup(sender.tab)) || !(await running())) return;
+    if (port) port.postMessage({ event: 'stop', how: m.how === 'esc' ? 'esc' : 'button' });
+    for (const t of await rozanTabs()) overlay(t.id, 'hide');
+    await releaseAll();
+  })();
+});
+
+// Phase 2 replaces this with releasing the debugger; nothing to release yet.
+async function releaseAll() {}
+
+async function inPage(func, args = [], tab = null) {
+  tab = tab || await activeTab();
   const [res] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func, args });
   if (res && res.result && res.result.__error) throw new Error(res.result.__error);
   return res ? res.result : null;
@@ -158,6 +247,29 @@ function pageControls(limit) {
   return out;
 }
 
+// Scrolls the checked element into view and returns where Rozan would click it. Refuses when something
+// else covers that point, so a page cannot slide another control under the cursor.
+function pageAim(kind) {
+  const el = document.querySelector('[data-pa-target]');
+  if (!el) return { __error: 'the checked ' + kind + ' is gone; nothing done' };
+  el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+  const rects = Array.from(el.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
+  const r = rects[0] || el.getBoundingClientRect();
+  const x = Math.round(r.left + Math.min(r.width / 2, Math.max(4, r.width - 4)));
+  const y = Math.round(r.top + r.height / 2);
+  const within = (a, b) => { for (let n = b; n; n = n.parentNode || n.host) if (n === a) return true; return false; };
+  let hit = document.elementFromPoint(x, y);
+  while (hit && hit.shadowRoot) {
+    const inner = hit.shadowRoot.elementFromPoint(x, y);
+    if (!inner || inner === hit) break;
+    hit = inner;
+  }
+  const ok = hit && (within(el, hit) || within(hit, el) && getComputedStyle(el).pointerEvents === 'none' ||
+                     (hit.closest && hit.closest('label') && hit.closest('label').control === el));
+  if (!ok) return { __error: 'the ' + kind + ' is covered by something else on the page; nothing done' };
+  return { x, y, rect: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)] };
+}
+
 function pageClick() {
   const el = document.querySelector('[data-pa-target]');
   if (!el) return { __error: 'the checked control is gone; nothing clicked' };
@@ -190,6 +302,8 @@ function pageType(text, submit) {
   return { typed: text.length, submitted: !!submit };
 }
 
+const short = (s) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > 40 ? s.slice(0, 39) + '…' : s; };
+
 // ---- commands ---------------------------------------------------------------------------------
 const HANDLERS = {
   ping: async () => ({ pong: true, ...(await identity()) }),
@@ -197,15 +311,40 @@ const HANDLERS = {
     if (!/^https?:\/\//i.test(url || '')) throw new Error('only http(s) URLs');
     const tab = await chrome.tabs.create({ url, active: true });
     await waitLoaded(tab.id);
+    try { await addToGroup(tab); } catch (e) { /* groups unsupported (e.g. some Chromium forks): still open */ }
+    if (await running()) await overlay(tab.id, 'show');
     const t = await chrome.tabs.get(tab.id);
-    return { tabId: t.id, url: t.url, title: t.title };
+    return { tabId: t.id, url: t.url, title: t.title, group: await inRozanGroup(t) };
   },
-  tabs: async () => (await chrome.tabs.query({})).map((t) => ({ id: t.id, url: t.url, title: t.title, active: t.active, incognito: t.incognito })),
+  tabs: async () => {
+    const mine = new Set((await rozanTabs()).map((t) => t.id));
+    return (await chrome.tabs.query({})).map((t) => ({ id: t.id, url: t.url, title: t.title, active: t.active,
+      incognito: t.incognito, rozan: mine.has(t.id) }));
+  },
   read: async ({ maxChars }) => inPage(pageRead, [maxChars || 30000]),
-  resolve: async ({ target, kind, index }) => inPage(pageResolve, [String(target || ''), kind === 'field' ? 'field' : 'control', index ?? null]),
   controls: async ({ limit }) => inPage(pageControls, [Math.min(limit || 80, 150)]),
-  click: async () => { const r = await inPage(pageClick); await new Promise((ok) => setTimeout(ok, 800)); return r; },
-  type: async ({ text, submit }) => inPage(pageType, [String(text || ''), !!submit]),
+  resolve: async ({ target, kind, index }) => {
+    const tab = await actTab();
+    return inPage(pageResolve, [String(target || ''), kind === 'field' ? 'field' : 'control', index ?? null], tab);
+  },
+  click: async ({ label }) => {
+    const tab = await actTab();
+    const aim = await inPage(pageAim, ['control'], tab);
+    await overlay(tab.id, 'point', [aim.rect, aim.x, aim.y, 'Clicking ' + short(label)]);
+    await overlay(tab.id, 'press');
+    const r = await inPage(pageClick, [], tab);
+    await overlay(tab.id, 'done');
+    await new Promise((ok) => setTimeout(ok, 800));
+    return r;
+  },
+  type: async ({ text, submit, label }) => {
+    const tab = await actTab();
+    const aim = await inPage(pageAim, ['field'], tab);
+    await overlay(tab.id, 'point', [aim.rect, aim.x, aim.y, 'Typing in ' + short(label)]);
+    const r = await inPage(pageType, [String(text || ''), !!submit], tab);
+    await overlay(tab.id, 'done');
+    return r;
+  },
   screenshot: async () => {
     const tab = await activeTab();
     return { dataUrl: await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' }), url: tab.url };

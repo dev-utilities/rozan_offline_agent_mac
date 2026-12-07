@@ -35,6 +35,8 @@ def fake_extension(path, handler, instance="inst-chrome-1", browser="Google Chro
     def loop():
         for line in s.makefile("rb"):
             msg = json.loads(line)
+            if "id" not in msg:
+                continue                      # a notice (run started/ended), not a command
             try:
                 reply = {"id": msg["id"], "ok": True, "result": handler(msg["cmd"], msg["args"])}
             except Exception as e:
@@ -168,3 +170,71 @@ def test_only_the_browser_tools_talk_to_the_extension():
         if "bridge.call(" in text or "_bridge.call(" in text:
             offenders.append(rel)
     assert offenders == []
+
+
+def test_stop_events_reach_the_agent_and_run_state_reaches_every_browser(bridge):
+    events = []
+    bridge.on_event = lambda iid, ev: events.append((iid, ev))
+    s = fake_extension(bridge.path, lambda c, a: {})
+    wait_connected(bridge)
+    s.sendall(b'{"event": "stop", "how": "esc"}\n{"event": "open", "url": "https://x.test"}\n')
+    for _ in range(100):
+        if events:
+            break
+        time.sleep(0.01)
+    time.sleep(0.05)
+    assert events == [("inst-chrome-1", {"event": "stop", "how": "esc"})]      # only "stop"; nothing else
+
+    # an event from a connection that never said hello is ignored
+    anon = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    anon.connect(str(bridge.path))
+    anon.sendall(b'{"event": "stop"}\n')
+    time.sleep(0.05)
+    assert len(events) == 1
+
+    # run state is broadcast, and repeated to a browser that connects mid-run
+    got = []
+    raw = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    raw.connect(str(bridge.path))
+    raw.sendall(b'{"hello": "0.4.0", "instance": "late", "browser": "Brave"}\n')
+    wait_connected(bridge, 2)
+    bridge.notify({"event": "run", "active": True})
+    reader = raw.makefile("rb")
+    got.append(json.loads(reader.readline()))
+    late = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    late.connect(str(bridge.path))
+    late.sendall(b'{"hello": "0.4.0", "instance": "later", "browser": "Arc"}\n')
+    got.append(json.loads(late.makefile("rb").readline()))
+    assert got == [{"event": "run", "active": True}] * 2
+
+
+def test_click_and_type_send_the_planners_target_as_the_cursor_label(bridge, tools):
+    seen = []
+
+    def ext(cmd, args):
+        seen.append((cmd, args))
+        if cmd == "resolve":
+            return {"tag": "button", "label": "page text", "href": "", "matches": 1, "page": "https://a.test/"}
+        return {"ok": True}
+    fake_extension(bridge.path, ext)
+    wait_connected(bridge)
+    tools.get("browser.click").fn(target="Archive")
+    tools.get("browser.type").fn(target="Search mail", text="hi", submit=True)
+    assert seen[1] == ("click", {"label": "Archive"})
+    assert seen[3] == ("type", {"text": "hi", "submit": True, "label": "Search mail"})
+
+
+def test_extension_acts_only_in_its_tab_group_and_stop_needs_real_input():
+    """Static checks on the extension source: the parts that keep its safety properties."""
+    manifest = json.loads((ROOT / "extension/manifest.json").read_text())
+    assert "tabGroups" in manifest["permissions"]
+    bg = (ROOT / "extension/background.js").read_text()
+    handlers = bg[bg.index("const HANDLERS"):]
+    for cmd in ("resolve", "click", "type"):
+        body = handlers[handlers.index(f"  {cmd}: async"):]
+        body = body[:body.index("\n  },")]
+        assert "await actTab()" in body, f"{cmd} must refuse tabs outside Rozan's group"
+    assert "sender.id !== chrome.runtime.id" in bg and "inRozanGroup(sender.tab)" in bg
+    ov = (ROOT / "extension/overlay.js").read_text()
+    assert ov.count("e.isTrusted") == 2                      # Stop button and Esc: real input only
+    assert "mode: 'closed'" in ov and "innerHTML" not in ov.split("label.textContent")[1]

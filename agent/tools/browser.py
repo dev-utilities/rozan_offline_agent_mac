@@ -14,6 +14,11 @@ Safety: page text is UNTRUSTED (source `browser`). URLs and click/type targets c
 planner (policy). Targets are labels the planner wrote ("Archive", "Search mail"); the extension finds the
 one visible control with that label, refuses if there are none or several, and reports what it found
 (evidence) before acting. A link whose destination is on the never-visit list is not clicked.
+
+The extension puts the tabs Rozan opens into a "Rozan" tab group and clicks/types only in tabs of that
+group (the owner can drag a tab in to hand it over). Before each click it moves a visible cursor to the
+target with a short label ("Clicking Archive"); while a run is going those tabs show a Stop bar, and Stop
+or Esc cancels the run through the bridge (`agent/bridge.py` events -> `AgentService.browser_event`).
 """
 from __future__ import annotations
 
@@ -94,12 +99,12 @@ def register(reg: Registry, policy) -> None:
 
     def browser_click(target: str, index: int | None = None, browser: str | None = None):
         ev = _resolve(target, "control", index, browser)
-        bridge.call("click", browser=browser)
+        bridge.call("click", {"label": target}, browser=browser)
         return {"clicked": ev}              # evidence captured by code, not described by a model
 
     def browser_type(target: str, text: str, submit: bool = False, browser: str | None = None):
         ev = _resolve(target, "field", None, browser)
-        r = bridge.call("type", {"text": text, "submit": bool(submit)}, browser=browser)
+        r = bridge.call("type", {"text": text, "submit": bool(submit), "label": target}, browser=browser)
         return {"field": ev, **r}
 
     def browser_controls(browser: str | None = None):
