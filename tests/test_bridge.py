@@ -238,3 +238,63 @@ def test_extension_acts_only_in_its_tab_group_and_stop_needs_real_input():
     ov = (ROOT / "extension/overlay.js").read_text()
     assert ov.count("e.isTrusted") == 2                      # Stop button and Esc: real input only
     assert "mode: 'closed'" in ov and "innerHTML" not in ov.split("label.textContent")[1]
+
+
+def test_snapshot_offers_refs_and_a_picked_option_clicks_that_element(bridge, tools):
+    seen = []
+
+    def ext(cmd, args):
+        seen.append((cmd, args))
+        if cmd == "snapshot":
+            return {"url": "https://a.test/", "title": "A", "elements": [
+                {"ref": "e1", "role": "button", "name": "Archive  now", "in_view": True},
+                {"ref": "e2", "role": "text<box>", "name": "Search", "in_view": True},
+                {"ref": "x; drop", "role": "button", "name": "bad ref"}]}
+        if cmd == "resolve":
+            return {"ref": args.get("ref"), "tag": "button", "label": "Archive now", "href": "", "matches": 1, "page": "https://a.test/"}
+        return {"clicked": True, "method": "cdp"}
+    fake_extension(bridge.path, ext)
+    wait_connected(bridge)
+    snap = tools.get("browser.snapshot").fn()
+    assert snap["options"] == ["e1 · button · Archive now", "e2 · textbox · Search"]      # junk ref dropped
+    out = tools.get("browser.click").fn(target=snap["options"][0])
+    assert seen[1] == ("resolve", {"target": "", "kind": "control", "index": None, "ref": "e1", "refName": "Archive now"})
+    assert seen[2] == ("click", {"label": "Archive now"}) and out["method"] == "cdp"
+    tools.get("browser.type").fn(target="e2", text="x")                                     # a bare ref works too
+    assert seen[3][1]["ref"] == "e2" and seen[3][1]["refName"] is None and seen[4][1]["label"] == "e2"
+
+
+def test_screenshot_needs_a_png_and_saves_it(bridge, tools, monkeypatch, tmp_path):
+    from agent.tools import browser as browser_tool
+    monkeypatch.setattr(browser_tool, "SHOTS", tmp_path)
+    reply = {"dataUrl": "data:image/png;base64," + __import__("base64").b64encode(b"\x89PNG..").decode(), "url": "https://a.test/", "title": "A"}
+    fake_extension(bridge.path, lambda c, a: reply)
+    wait_connected(bridge)
+    out = tools.get("browser.screenshot").fn()
+    assert Path(out["path"]).read_bytes() == b"\x89PNG.." and out["title"] == "A"
+    reply["dataUrl"] = "data:text/html;base64,PGgxPg=="
+    with pytest.raises(BridgeError, match="no PNG"):
+        tools.get("browser.screenshot").fn()
+
+
+def test_snapshot_is_read_only_and_click_type_keep_approval(policy):
+    assert policy.tool("browser.snapshot").approval is False
+    for t in ("browser.click", "browser.type"):
+        tp = policy.tool(t)
+        assert tp.approval is True and tp.allow_sources == frozenset({"user", "planner"})
+
+
+def test_real_input_only_in_rozan_tabs_and_released_after_the_run():
+    manifest = json.loads((ROOT / "extension/manifest.json").read_text())
+    assert {"debugger", "tabGroups"} <= set(manifest["permissions"])
+    bg = (ROOT / "extension/background.js").read_text()
+    assert bg.count("chrome.debugger.attach(") == 1                       # only inside cdp()
+    import re
+    handlers = bg[bg.index("const HANDLERS"):]
+    bodies = dict(zip(re.findall(r"\n  (\w+): async", handlers), re.split(r"\n  \w+: async", handlers)[1:]))
+    assert [c for c, body in bodies.items() if "realClick(" in body or "cdp(" in body] == ["click", "type"]
+    for c in ("click", "type"):
+        assert "await actTab()" in bodies[c]
+    run_event = bg[bg.index("async function onAgentEvent"):].split("\n}\n")[0]
+    assert "releaseAll()" in run_event                                     # detached when the run ends
+    assert "data-pa-target" not in bg and "data-rozan-ref" not in bg       # targets/refs out of the page's reach

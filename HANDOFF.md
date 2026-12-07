@@ -93,6 +93,30 @@ store zip without the `key` field, listing text + screenshots, privacy policy pa
 on this Mac), add the store-assigned extension id to `allowed_origins` in `scripts/install_chrome_bridge.py`, and make
 `setup.chrome_extension` open the store page instead of Developer mode → Load unpacked.
 
+Agent browser extension (2026-12-07, extension 0.5.0). Code: `extension/background.js`, `extension/overlay.js`,
+`agent/bridge.py` (events + `notify`), `agent/server.py` (`browser_event`, `on_run_state`), `agent/tools/browser.py`;
+tests: `tests/test_bridge.py`, `tests/test_server.py`. Written from Chrome's extension docs only.
+- Tab group: `browser.open` puts the tab in an orange "Rozan" group (per window). resolve/click/type refuse the
+  active tab unless it is in that group; read, controls, snapshot and screenshot still work on any active tab.
+- Visible cursor: before each click/type an animated cursor moves to the target, outlines it and says
+  "Clicking <target>" / "Typing in <target>" (closed shadow root, ignores the mouse). The click point is
+  hit-tested: a control covered by another element is refused; the aim is re-checked after the animation.
+- Stop: the agent notifies browsers on run start/end (`{"event":"run"}`, repeated to a browser that connects
+  mid-run). While running, Rozan's tabs show a Stop bar; Stop or Esc (`isTrusted` only, from a Rozan tab) sends
+  `{"event":"stop"}`, which cancels the current run and denies its pending approval. "stop" is the only event the
+  bridge accepts from a browser; it cannot start anything.
+- Real input: click/type use `chrome.debugger` (CDP `Input.dispatchMouseEvent`, `Input.insertText`, key events),
+  attached only to Rozan-group tabs and detached at run end/stop; fallback to DOM events if attach fails
+  (result `method: cdp|dom`). Typing checks the text arrived, else falls back.
+- `browser.snapshot`: interactive elements with refs (`e12`), role, name, state; `options` like
+  "e12 · button · Archive" go to `ask.choose`; click/type accept the picked option. Refs and the checked target live
+  in the extension's isolated world (the page cannot move them); the element's name is re-checked before acting.
+- `browser.screenshot`: `captureVisibleTab`, with the overlay hidden for the capture; agent checks it is a PNG.
+- Verified in Playwright's bundled Chromium (headless, unpacked extension, handlers called from the service
+  worker): group created, overlay shown, clicks/typing arrive with `isTrusted: true`, covered control refused, refs
+  survive a re-snapshot and a renamed element is refused, Esc sends stop, debugger released. Not verified: real
+  Chrome with the native host and the live agent, Gmail itself, the debugging infobar, multiple windows, incognito.
+
 Chat settings and permission modes (2026-12-01). Code: `agent/modes.py`, `agent/server.py` (`GET /models`,
 `POST /conversations/{cid}/settings`), `agent/executor.py`, `agent/approval.py`, `agent/policy.py`, `ui/`;
 tests: `tests/test_modes.py`.

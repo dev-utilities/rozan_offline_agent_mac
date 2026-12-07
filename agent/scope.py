@@ -29,7 +29,7 @@ CAPABILITIES: Dict[str, tuple[str, FrozenSet[str]]] = {
     "system.keyboards": ("add or remove keyboards (input languages)",
                          frozenset({"system.add_keyboard", "system.remove_keyboard"})),
     "shell":        ("run a terminal command", frozenset({"shell.run"})),
-    "browser.read": ("open web pages and read them", frozenset({"browser.open", "browser.read", "browser.screenshot", "browser.list", "browser.controls"})),
+    "browser.read": ("open web pages and read them", frozenset({"browser.open", "browser.read", "browser.screenshot", "browser.list", "browser.controls", "browser.snapshot"})),
     "browser.act":  ("click and type on web pages", frozenset({"browser.click", "browser.type"})),
     "desktop.read": ("see which apps are open and read their windows",
                      frozenset({"desktop.apps", "desktop.controls", "desktop.read"})),

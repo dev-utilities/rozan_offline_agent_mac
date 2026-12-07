@@ -82,6 +82,8 @@ RULES:
   {"id":"each","foreach":{"$ref":"pick"},"as":"p","steps":[{"id":"tick","tool":"browser.click","args":{"target":{"$ref":"p"}}}]},
   {"id":"btn","tool":"ask.choose","args":{"question":"Which button archives them?","options":{"$ref":"c.buttons"},"multiple":false}},
   {"id":"go","foreach":{"$ref":"btn"},"as":"b","steps":[{"id":"press","tool":"browser.click","args":{"target":{"$ref":"b"}}}]}
+  browser.snapshot works the same way for any element (links, tabs, fields): pass its `options` to ask.choose
+  and give browser.click / browser.type the picked option as `target`.
 - Leave out optional args unless the user's request gives their value. Never guess them.
 - For questions about this Mac (memory, disk, battery, busy apps) use the system.* tools, not shell.run, and show their `summary`.
 - To add or remove a keyboard / typing language use system.add_keyboard / system.remove_keyboard (never the
