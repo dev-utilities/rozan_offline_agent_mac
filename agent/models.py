@@ -45,13 +45,14 @@ class TurboFieldfareBackend:
 
     def __init__(self, binary: str, model_dir: str, port: int = 8080, max_context: int = 8192,
                  need_gb: float = 4.0, model_id: str = "gemma-4-26b-a4b-it", startup_timeout_s: float = 180,
-                 timeout_s: float = 240):
+                 timeout_s: float = 240, log_path: str = "~/.personal_agent/careful_model.log"):
         self.binary = str(Path(binary).expanduser())
         self.model_dir = str(Path(model_dir).expanduser())
         self.port, self.max_context, self.need_gb = port, max_context, need_gb
         self.model_id, self.startup_timeout_s, self.timeout_s = model_id, startup_timeout_s, timeout_s
         self.name = f"{model_id} (TurboFieldfare)"
         self._proc: Optional[subprocess.Popen] = None
+        self.log_path = Path(log_path).expanduser()     # its own output, so a crash can be diagnosed
 
     def _healthy(self) -> bool:
         try:
@@ -63,9 +64,14 @@ class TurboFieldfareBackend:
         if not Path(self.binary).exists() or not Path(self.model_dir).exists():
             raise StrongUnavailable(f"careful model not installed ({self.binary})")
         if not self._healthy():
-            self._proc = subprocess.Popen(
-                [self.binary, "--model", self.model_dir, "--port", str(self.port), "--max-context", str(self.max_context)],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.log_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(self.log_path, "ab") as log:      # the child keeps its own copy of the handle
+                log.write(f"\n--- start {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n".encode())
+                log.flush()
+                self._proc = subprocess.Popen(
+                    [self.binary, "--model", self.model_dir, "--port", str(self.port),
+                     "--max-context", str(self.max_context)],
+                    stdout=log, stderr=subprocess.STDOUT)
             deadline = time.time() + self.startup_timeout_s
             while not self._healthy():
                 if self._proc.poll() is not None or time.time() > deadline:

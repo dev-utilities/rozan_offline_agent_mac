@@ -106,6 +106,37 @@ RULES:
 - Keep plans small. If the request is unclear or dangerous, return {"goal": "...", "steps": [{"id":"ask","tool":"show","args":{"text":"<your question to the user>"}}]}.
 """
 
+EXAMPLE_GMAIL = """EXAMPLE for "trash my marketing emails older than 2 months":
+{"goal":"Trash marketing emails older than 60 days","steps":[
+ {"id":"old","tool":"gmail.list","args":{"query":"older_than:60d","limit":30}},
+ {"id":"loop","foreach":{"$ref":"old"},"as":"m","steps":[
+   {"id":"full","tool":"gmail.get","args":{"id":{"$ref":"m.id"}}},
+   {"id":"v","quarantine":{"input":{"$ref":"full.body"},"schema":"EmailTriage","question":"Is this a marketing or newsletter email that can be deleted?"}},
+   {"id":"t","tool":"gmail.trash","args":{"id":{"$ref":"m.id"}},"when":{"$ref":"v.should_delete"}},
+   {"id":"s","tool":"show","args":{"text":{"$ref":"m.subject"}},"when":{"$ref":"v.should_delete"}}
+ ]}
+]}"""
+
+# Used when the Gmail tools are not set up: mail is read in the browser instead.
+EXAMPLE_BROWSER_MAIL = """Gmail is NOT connected (there are no gmail.* tools). For email, use the browser on https://mail.google.com.
+EXAMPLE for "which of my emails can be deleted?":
+{"goal":"Suggest emails that look safe to delete","steps":[
+ {"id":"open","tool":"browser.open","args":{"url":"https://mail.google.com/mail/u/0/#inbox"}},
+ {"id":"page","tool":"browser.read","args":{}},
+ {"id":"v","quarantine":{"input":{"$ref":"page.text"},"schema":"Answer","question":"Which of these emails look like marketing, newsletters or notifications that are safe to delete? List sender and subject."}},
+ {"id":"s","tool":"show","args":{"text":{"$ref":"v.answer"}}}
+]}"""
+
+
+def pick_example(tool_names) -> str:
+    names = set(tool_names)
+    if "gmail.list" in names:
+        return EXAMPLE_GMAIL
+    if "browser.open" in names:
+        return EXAMPLE_BROWSER_MAIL
+    return ""
+
+
 SYSTEM = """You are the planner of a personal assistant that runs on the user's own machine.
 Write a JSON plan that accomplishes the user's request using only the tools below.
 
@@ -115,16 +146,7 @@ TOOLS:
 QUARANTINE SCHEMAS (typed questions you can ask about untrusted content):
 {schemas}
 {grammar}
-EXAMPLE for "trash my marketing emails older than 2 months":
-{{"goal":"Trash marketing emails older than 60 days","steps":[
- {{"id":"old","tool":"gmail.list","args":{{"query":"older_than:60d","limit":30}}}},
- {{"id":"loop","foreach":{{"$ref":"old"}},"as":"m","steps":[
-   {{"id":"full","tool":"gmail.get","args":{{"id":{{"$ref":"m.id"}}}}}},
-   {{"id":"v","quarantine":{{"input":{{"$ref":"full.body"}},"schema":"EmailTriage","question":"Is this a marketing or newsletter email that can be deleted?"}}}},
-   {{"id":"t","tool":"gmail.trash","args":{{"id":{{"$ref":"m.id"}}}},"when":{{"$ref":"v.should_delete"}}}},
-   {{"id":"s","tool":"show","args":{{"text":{{"$ref":"m.subject"}}}},"when":{{"$ref":"v.should_delete"}}}}
- ]}}
-]}}
+{example}
 Return ONLY the JSON plan."""
 
 
@@ -143,9 +165,20 @@ def history_block(history: list[tuple[str, str]] | None) -> str:
 
 
 class Planner:
-    def __init__(self, llm: LLM, tool_catalog: str):
+    def __init__(self, llm: LLM, tool_catalog: str, tool_names=None):
+        """`tool_names`: the registered tools. When given, a plan naming any other tool is sent back once
+        with the list of real tools (small models copy tool names from examples or invent them)."""
         self.llm = llm
-        self.system = SYSTEM.format(tools=tool_catalog, schemas=schema_catalog(), grammar=GRAMMAR)
+        self.tool_names = set(tool_names) if tool_names is not None else None
+        known = self.tool_names if self.tool_names is not None else \
+            {n for n in ("gmail.list", "browser.open") if n in tool_catalog}
+        self.system = SYSTEM.format(tools=tool_catalog, schemas=schema_catalog(), grammar=GRAMMAR,
+                                    example=pick_example(known))
+
+    def _unknown_tools(self, plan: Plan) -> list[str]:
+        if self.tool_names is None:
+            return []
+        return sorted({t for t in _walk_tools(plan.steps) if t not in self.tool_names})
 
     def plan(self, request: str, retries: int = 1, preferences: list[str] | None = None,
              history: list[tuple[str, str]] | None = None) -> Plan:
@@ -162,12 +195,26 @@ class Planner:
         for attempt in range(retries + 1):
             text = self.llm.complete_json(self.system, user)
             try:
-                return Plan.model_validate(extract_json(text))
+                plan = Plan.model_validate(extract_json(text))
             except (ValueError, ValidationError) as e:
                 err = e
                 user = (f"{request_line}\n\nYour previous reply was not a valid plan ({str(e).splitlines()[0][:200]}). "
                         "Return the corrected JSON plan only.")
+                continue
+            unknown = self._unknown_tools(plan)
+            if not unknown or attempt == retries:
+                return plan             # validate_plan reports anything still wrong
+            user = (f"{request_line}\n\nYour previous plan used tools that do not exist: {', '.join(unknown)}. "
+                    f"Use only these tools: {', '.join(sorted(self.tool_names))}. Return the corrected JSON plan only.")
         raise PlanError(f"planner produced an invalid plan: {err}\n--- raw ---\n{text[:2000]}") from err
+
+
+def _walk_tools(steps):
+    for st in steps:
+        if isinstance(st, ToolStep):
+            yield st.tool
+        elif isinstance(st, ForEachStep):
+            yield from _walk_tools(st.steps)
 
 
 # ---- static validation --------------------------------------------------------------------

@@ -138,7 +138,7 @@ def run(model: str, out) -> None:
 def _run(model: str, out, swap_start: float, started: float) -> None:
     policy = Policy.load(ROOT / "policy.yaml")
     reg = build_registry(policy, printer=lambda *a: None)
-    planner = Planner(make_llm(model), reg.catalog(policy))
+    planner = Planner(make_llm(model), reg.catalog(policy), reg.names())
     for name, req in PLANNER_CASES:
         guard(swap_start)
         if time.time() - started > MODEL_BUDGET_S:

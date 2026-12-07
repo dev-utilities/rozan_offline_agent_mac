@@ -102,7 +102,7 @@ def test_chat_returns_a_validated_plan_and_the_planner_saw_only_the_request(api)
 
 def test_invalid_plan_is_reported_and_never_registered(policy, tmp_path):
     bad = {"goal": "x", "steps": [{"id": "a", "tool": "nuke.all", "args": {}}]}
-    client, service = make_client(policy, tmp_path, [json.dumps(bad)], [])
+    client, service = make_client(policy, tmp_path, [json.dumps(bad)] * 2, [])   # asked once more, still wrong
     with client:
         r = client.post("/chat", json={"message": "x"}, headers=H)
         assert r.status_code == 200

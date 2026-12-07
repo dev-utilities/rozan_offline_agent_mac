@@ -299,7 +299,7 @@ class AgentService:
         self.policy = policy
         self.registry = registry_factory(printer=self._log, show=self._show)
         self.catalog = self.registry.catalog(policy)
-        self.planner = Planner(planner_llm, self.catalog)
+        self.planner = Planner(planner_llm, self.catalog, self.registry.names())
         self.scoper = scoper
         self.models = models
         self.reader = QuarantinedReader(reader_llm)
@@ -625,6 +625,34 @@ class AgentService:
             plan.steps.append(ToolStep.model_validate({"id": f"{tail.id}_shown", "tool": "show",
                                                        "args": {"text": {"$ref": tail.id}}}))
 
+    # Read tools and where their untrusted text is ("" = the result itself).
+    READ_TEXT = {"browser.read": ".text", "gmail.get": ".body", "fs.read": ""}
+
+    @classmethod
+    def _answer_from_read(cls, plan: Plan, message: str) -> None:
+        """Small models read a page and then "show" text they made up ("here are the emails: [summary]"),
+        since they never see the page. If a top-level show of literal text follows a read whose result nothing
+        uses, ask the reader (quarantine) the owner's own request about that text and show its answer."""
+        from .planner import QuarantineStep, ToolStep
+        used = json.dumps(plan.model_dump(by_alias=True))
+        for i, st in enumerate(list(plan.steps)):
+            if not (isinstance(st, ToolStep) and st.tool in cls.READ_TEXT and not st.when):
+                continue
+            if f'"$ref": "{st.id}' in used:
+                continue                                       # its result is used somewhere: leave the plan alone
+            later = plan.steps[i + 1:]
+            show = next((s for s in later if isinstance(s, ToolStep) and s.tool == "show"
+                         and isinstance(s.args.get("text"), str) and not s.when), None)
+            if show is None:
+                continue
+            qid = f"{st.id}_answer"
+            q = QuarantineStep.model_validate({"id": qid, "quarantine": {
+                "input": {"$ref": st.id + cls.READ_TEXT[st.tool]}, "schema": "Answer",
+                "question": f"Answer the owner's request from this content: {message[:300]}"}})
+            plan.steps.insert(plan.steps.index(show), q)
+            show.args["text"] = {"$ref": f"{qid}.answer"}
+            return
+
     @staticmethod
     def _drop_guessed_browser(plan: Plan, message: str) -> None:
         """A `browser` argument is the owner's choice: keep it only if the request names it."""
@@ -649,6 +677,7 @@ class AgentService:
             plan = planner.plan(message, preferences=prefs, history=history)
             self._drop_guessed_browser(plan, message)
             self._show_real_results(plan)
+            self._answer_from_read(plan, message)
             validate_plan(plan, set(self.registry.names()))
         except PlanError as e:
             return None, f"invalid plan: {str(e).splitlines()[0][:300]}"
@@ -719,7 +748,7 @@ class AgentService:
             scope = scoper.scope(message, history_block(history))   # the owner's words + planner replies only
             turn.scope, turn.scope_text, turn.open_ended = list(scope.capabilities), scope.describe(), scope.open_ended
         if llm is not None:
-            plan, problem = self._try_plan(Planner(llm, self.catalog), message, scope, prefs, history)
+            plan, problem = self._try_plan(Planner(llm, self.catalog, self.registry.names()), message, scope, prefs, history)
             turn.planned_by = llm_name
             if plan is None:
                 turn.error = self._explain_failure(problem)
@@ -731,7 +760,8 @@ class AgentService:
         think = modes.settings()["think"]
         if think != "off" and self.llm_factory is not None:
             name = self.model_names["planner"]
-            planner = Planner(self.llm_factory(name, modes.think_value(think, name), keep_alive=None), self.catalog)
+            planner = Planner(self.llm_factory(name, modes.think_value(think, name), keep_alive=None), self.catalog,
+                              self.registry.names())
         plan, problem = self._try_plan(planner, message, scope, prefs, history)
         turn.planned_by = self.model_names["planner"]
 
@@ -755,7 +785,7 @@ class AgentService:
             return plan
         try:
             with self.models.strong() as llm:
-                careful_plan, careful_problem = self._try_plan(Planner(llm, self.catalog), message, scope, prefs, history)
+                careful_plan, careful_problem = self._try_plan(Planner(llm, self.catalog, self.registry.names()), message, scope, prefs, history)
         except (LowMemory, StrongUnavailable) as e:
             turn.notes.append(f"Careful second pass skipped: {e}")
             if plan is None:
