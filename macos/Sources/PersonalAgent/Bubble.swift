@@ -11,7 +11,7 @@ final class BubblePanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
-/// The 52 pt circle: glyph, animated ring while working, pulsing badge for approvals, red dot on error.
+/// The 52 pt bubble (the Rozan window, a rounded square): glyph, animated ring while working, pulsing badge for approvals, red dot on error.
 final class BubbleView: NSView {
     var state: AgentState = .offline { didSet { if oldValue != state { applyState() } } }
     var pendingCount = 0 { didSet { badge.stringValue = pendingCount > 1 ? "\(pendingCount)" : "!"; } }
@@ -38,7 +38,7 @@ final class BubbleView: NSView {
         let inset: CGFloat = 4
         let d = frame.width - inset * 2
         circle.frame = CGRect(x: inset, y: inset, width: d, height: d)
-        circle.cornerRadius = d / 2
+        circle.cornerRadius = d * 13 / 56          // same corner as the icon's window frame
         circle.startPoint = CGPoint(x: 0, y: 1)
         circle.endPoint = CGPoint(x: 1, y: 0)
         circle.shadowOpacity = 0.25
@@ -46,12 +46,13 @@ final class BubbleView: NSView {
         circle.shadowOffset = CGSize(width: 0, height: -1)
         layer?.addSublayer(circle)
         art.frame = circle.bounds
-        art.cornerRadius = d / 2
+        art.cornerRadius = circle.cornerRadius
         art.masksToBounds = true
         art.contentsGravity = .resizeAspectFill
         circle.addSublayer(art)
 
-        ring.path = CGPath(ellipseIn: circle.frame.insetBy(dx: -2, dy: -2), transform: nil)
+        ring.path = CGPath(roundedRect: circle.frame.insetBy(dx: -2, dy: -2), cornerWidth: circle.cornerRadius + 2,
+                           cornerHeight: circle.cornerRadius + 2, transform: nil)
         ring.fillColor = nil
         ring.lineWidth = 3
         ring.lineCap = .round
@@ -99,7 +100,7 @@ final class BubbleView: NSView {
     }
 
     private func applyState() {
-        // The icon art follows the system theme (dark: navy glow, light: pale blue); red with a mic while listening.
+        // The icon art follows the system theme (a darker shadow in dark mode); red with a mic while listening.
         let darkMode = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let artURL = Bundle.main.url(forResource: darkMode ? "bubble-dark" : "bubble-light", withExtension: "png")
         art.contents = listening ? nil : artURL.flatMap { NSImage(contentsOf: $0) }
@@ -107,7 +108,7 @@ final class BubbleView: NSView {
         glyph.isHidden = !listening && art.contents != nil
         let colors: [NSColor] = listening ? [NSColor(srgbRed: 0.94, green: 0.27, blue: 0.27, alpha: 1),
                                              NSColor(srgbRed: 0.86, green: 0.15, blue: 0.47, alpha: 1)]
-            : [NSColor(srgbRed: 0.10, green: 0.26, blue: 0.48, alpha: 1), NSColor(srgbRed: 0.03, green: 0.09, blue: 0.20, alpha: 1)]
+            : [NSColor(srgbRed: 0.93, green: 0.59, blue: 0.44, alpha: 1), NSColor(srgbRed: 0.74, green: 0.35, blue: 0.23, alpha: 1)]
         circle.colors = colors.map(\.cgColor)
         circle.borderWidth = 0
         effectiveAppearance.performAsCurrentDrawingAppearance {

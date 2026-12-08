@@ -1,6 +1,6 @@
 // Rozan's icon: light shining through a small window (rozan). Drawn from shapes, no artwork files.
-// Two variants: "light" (pale blue tile, blue window; the default: Dock, Finder, Chrome extension) and
-// "dark" (navy tile, glowing window; the floating bubble uses it when macOS is in dark mode).
+// Two variants: "light" (warm cream tile, terracotta window; the default: Dock, Finder, Chrome extension) and
+// "dark" (warm charcoal tile, glowing window; the floating bubble uses it when macOS is in dark mode).
 //   swift scripts/make_icon.swift iconset <out.iconset>      app icon sizes, light (then: iconutil -c icns)
 //   swift scripts/make_icon.swift extension <dir>            icon16/32/48/128.png for the Chrome extension, light
 //   swift scripts/make_icon.swift bubble <dir>               bubble-light.png / bubble-dark.png (round, 2x)
@@ -12,78 +12,74 @@ func rgb(_ r: Int, _ g: Int, _ b: Int, _ a: CGFloat = 1) -> NSColor {
 }
 
 enum Variant { case light, dark }
-enum Shape { case tile, square, circle }   // tile: macOS rounded square with margin; square: full bleed; circle: bubble
+enum Shape { case tile, square, circle }   // tile: macOS icon with margin; square: full bleed; circle: the bubble (now full bleed too)
+
+func rrect(_ r: NSRect, _ radius: CGFloat) -> NSBezierPath { NSBezierPath(roundedRect: r, xRadius: radius, yRadius: radius) }
 
 func draw(_ s: CGFloat, _ v: Variant, _ shape: Shape) {
     guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+    // The icon is the window itself: no tile behind it. Tile (app icon): macOS margin; bubble and square
+    // (16/32 px toolbar): full size (the bubble view draws its own shadow).
     let inset = shape == .tile ? s * 0.1 : 0
-    let box = NSRect(x: inset, y: inset, width: s - 2 * inset, height: s - 2 * inset)
-    let u = box.width / 100
-    let c = NSPoint(x: box.midX, y: box.midY)
+    let frame = NSRect(x: inset, y: inset, width: s - 2 * inset, height: s - 2 * inset)
+    let u = frame.width / 56
     let dark = v == .dark
-    let outline: NSBezierPath = shape == .circle ? NSBezierPath(ovalIn: box)
-        : NSBezierPath(roundedRect: box, xRadius: box.width * 0.225, yRadius: box.width * 0.225)
-    if shape == .tile {
-        NSGraphicsContext.current?.saveGraphicsState()
-        let sh = NSShadow(); sh.shadowBlurRadius = s * 0.02; sh.shadowOffset = NSSize(width: 0, height: -s * 0.01)
-        sh.shadowColor = NSColor.black.withAlphaComponent(dark ? 0.35 : 0.22); sh.set()
-        (dark ? rgb(6, 18, 38) : rgb(236, 244, 253)).setFill(); outline.fill()
-        NSGraphicsContext.current?.restoreGraphicsState()
+    let small = s < 40                                    // 16/32 px: fewer details
+    NSGraphicsContext.current?.saveGraphicsState()
+    // frame: terracotta, lighter at the top, with a soft shadow (and a warm glow in dark mode)
+    NSGraphicsContext.current?.saveGraphicsState()
+    let sh = NSShadow()
+    sh.shadowBlurRadius = (shape == .tile ? 3 : 0) * u; sh.shadowOffset = NSSize(width: 0, height: -1.2 * u)
+    sh.shadowColor = dark ? rgb(0, 0, 0, 0.45) : rgb(120, 55, 30, 0.3); sh.set()
+    let framePath = rrect(frame, 13 * u)
+    rgb(214, 112, 78).setFill(); framePath.fill()
+    NSGraphicsContext.current?.restoreGraphicsState()
+    let outline = framePath
+    NSGradient(colors: [rgb(238, 150, 112), rgb(214, 112, 78), rgb(188, 88, 58)], atLocations: [0, 0.5, 1], colorSpace: .sRGB)!
+        .draw(in: framePath, angle: -90)
+    // recess inside the frame
+    let rim = 5 * u
+    let inner = frame.insetBy(dx: rim, dy: rim)
+    let innerPath = rrect(inner, 9 * u)
+    NSGradient(colors: [rgb(176, 78, 50), rgb(200, 98, 66)])!.draw(in: innerPath, angle: -90)
+    NSGraphicsContext.current?.saveGraphicsState()                     // light spilling through the bars
+    innerPath.addClip()
+    let spill = NSPoint(x: inner.midX - inner.width * 0.12, y: inner.midY + inner.height * 0.12)
+    NSGradient(colors: [rgb(255, 214, 170, 0.95), rgb(246, 160, 118, 0.7), rgb(220, 120, 84, 0)], atLocations: [0, 0.5, 1],
+               colorSpace: .sRGB)!.draw(fromCenter: spill, radius: 0, toCenter: spill, radius: inner.width * 0.75, options: [])
+    NSGraphicsContext.current?.restoreGraphicsState()
+    // the light: four panes, glowing warm from the top left
+    let pad = (small ? 3 : 2.6) * u, gap = (small ? 2.6 : 1.7) * u
+    let lit = inner.insetBy(dx: pad, dy: pad)
+    let pw = (lit.width - gap) / 2
+    let panes = NSBezierPath()
+    for (ix, iy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+        panes.append(rrect(NSRect(x: lit.minX + CGFloat(ix) * (pw + gap), y: lit.minY + CGFloat(iy) * (pw + gap), width: pw, height: pw),
+                           (small ? 2 : 4) * u))
     }
     NSGraphicsContext.current?.saveGraphicsState()
-    outline.addClip()
-    let bgColors = dark ? [rgb(16, 44, 86), rgb(7, 20, 42), rgb(3, 10, 24)] : [rgb(255, 255, 255), rgb(236, 244, 253), rgb(214, 230, 248)]
-    NSGradient(colors: bgColors, atLocations: [0, 0.55, 1], colorSpace: .sRGB)!
-        .draw(fromCenter: c, radius: 0, toCenter: c, radius: box.width * 0.75, options: [.drawsAfterEndingLocation])
-    // the window
-    let fw = (shape == .circle ? 44 : 50) * u
-    let frame = NSRect(x: c.x - fw / 2, y: c.y - fw / 2, width: fw, height: fw)
-    let framePath = NSBezierPath(roundedRect: frame, xRadius: 7 * u, yRadius: 7 * u)
-    NSGradient(colors: [rgb(60, 150, 230, 0.10), rgb(30, 90, 170, 0.04)])!.draw(in: framePath, angle: -90)
-    framePath.lineWidth = (shape == .circle ? 4.2 : 3.4) * u
-    (dark ? rgb(96, 160, 230, 0.8) : rgb(28, 78, 150, 0.9)).setStroke(); framePath.stroke()
-    if !dark {                                            // panes only in the light variant
-        let mull = NSBezierPath()
-        mull.move(to: NSPoint(x: c.x, y: frame.minY + 2 * u)); mull.line(to: NSPoint(x: c.x, y: frame.maxY - 2 * u))
-        mull.move(to: NSPoint(x: frame.minX + 2 * u, y: c.y)); mull.line(to: NSPoint(x: frame.maxX - 2 * u, y: c.y))
-        mull.lineWidth = 1.5 * u
-        rgb(28, 78, 150, 0.35).setStroke(); mull.stroke()
+    panes.addClip()
+    let from = NSPoint(x: lit.minX + lit.width * 0.3, y: lit.maxY - lit.height * 0.3)
+    NSGradient(colors: [rgb(255, 250, 236), rgb(255, 226, 186), rgb(248, 182, 140), rgb(236, 150, 112)],
+               atLocations: [0, 0.35, 0.75, 1], colorSpace: .sRGB)!
+        .draw(fromCenter: from, radius: 0, toCenter: from, radius: lit.width * 1.05, options: [.drawsAfterEndingLocation])
+    if !small {                                                        // a soft diagonal sheen of light
+        let band = NSBezierPath()
+        band.move(to: NSPoint(x: lit.minX - 10 * u, y: lit.maxY - 2 * u)); band.line(to: NSPoint(x: lit.minX + 8 * u, y: lit.maxY + 10 * u))
+        band.line(to: NSPoint(x: lit.maxX + 10 * u, y: lit.minY + 6 * u)); band.line(to: NSPoint(x: lit.maxX - 6 * u, y: lit.minY - 10 * u))
+        band.close()
+        rgb(255, 255, 255, 0.16).setFill(); band.fill()
     }
-    // beams
-    ctx.setBlendMode(dark ? .plusLighter : .multiply)
-    let beams: [(angle: CGFloat, length: CGFloat, width: CGFloat, alpha: CGFloat)] = [
-        (90, 64, 16, 0.5), (270, 64, 16, 0.5), (57, 70, 9, 0.55), (123, 70, 9, 0.55), (237, 70, 9, 0.55), (303, 70, 9, 0.55),
-        (90, 70, 3, 0.95), (270, 70, 3, 0.95), (57, 60, 2.2, 0.8), (123, 60, 2.2, 0.8), (237, 60, 2.2, 0.8), (303, 60, 2.2, 0.8)]
-    for b in beams {
-        let rad = b.angle * .pi / 180
-        let dir = NSPoint(x: cos(rad), y: sin(rad)), nrm = NSPoint(x: -sin(rad), y: cos(rad))
-        let end = NSPoint(x: c.x + dir.x * b.length * u, y: c.y + dir.y * b.length * u)
-        let half = b.width * u / 2
-        let p = NSBezierPath()
-        p.move(to: NSPoint(x: c.x + nrm.x * 0.6 * u, y: c.y + nrm.y * 0.6 * u))
-        p.line(to: NSPoint(x: end.x + nrm.x * half, y: end.y + nrm.y * half))
-        p.line(to: NSPoint(x: end.x - nrm.x * half, y: end.y - nrm.y * half))
-        p.line(to: NSPoint(x: c.x - nrm.x * 0.6 * u, y: c.y - nrm.y * 0.6 * u))
-        p.close()
-        NSGraphicsContext.current?.saveGraphicsState()
-        p.addClip()
-        let cols = dark
-            ? [rgb(240, 253, 255, b.alpha), rgb(90, 215, 255, b.alpha * 0.55), rgb(40, 150, 255, b.alpha * 0.12), rgb(40, 150, 255, 0)]
-            : [rgb(120, 200, 255, b.alpha), rgb(70, 160, 240, b.alpha * 0.6), rgb(70, 160, 240, b.alpha * 0.15), rgb(70, 160, 240, 0)]
-        NSGradient(colors: cols, atLocations: [0, 0.25, 0.65, 1], colorSpace: .sRGB)!.draw(from: c, to: end, options: [])
-        NSGraphicsContext.current?.restoreGraphicsState()
-    }
-    ctx.setBlendMode(dark ? .plusLighter : .normal)
-    // the light: halo, then a white core
-    NSGradient(colors: [rgb(110, 225, 255, 0.6), rgb(40, 170, 255, 0.22), rgb(20, 120, 255, 0)], atLocations: [0, 0.35, 1],
-               colorSpace: .sRGB)!.draw(fromCenter: c, radius: 0, toCenter: c, radius: (dark ? 42 : 34) * u, options: [])
-    NSGradient(colors: [rgb(255, 255, 255, 1), rgb(200, 250, 255, 0.95), rgb(90, 225, 255, 0)], atLocations: [0, 0.3, 1],
-               colorSpace: .sRGB)!.draw(fromCenter: c, radius: 0, toCenter: c, radius: 11 * u, options: [])
-    ctx.setBlendMode(.normal)
     NSGraphicsContext.current?.restoreGraphicsState()
-    if shape == .circle && !dark {                        // a hairline so the light bubble shows on white windows
-        outline.lineWidth = s * 0.012; rgb(28, 78, 150, 0.25).setStroke(); outline.stroke()
+    if !small {
+        // glass over the window: a faint sheet with a bright top edge
+        let glass = rrect(inner.insetBy(dx: 1.2 * u, dy: 1.2 * u), 8 * u)
+        NSGradient(colors: [rgb(255, 255, 255, 0.22), rgb(255, 255, 255, 0.04)])!.draw(in: glass, angle: -60)
+        glass.lineWidth = 0.6 * u; rgb(255, 240, 225, 0.55).setStroke(); glass.stroke()
+        framePath.lineWidth = 0.5 * u; rgb(255, 210, 185, 0.6).setStroke(); framePath.stroke()
     }
+    NSGraphicsContext.current?.restoreGraphicsState()
+    _ = (ctx, outline)
 }
 
 func png(_ px: Int, _ v: Variant, _ shape: Shape) -> Data {

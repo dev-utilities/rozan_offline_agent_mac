@@ -17,7 +17,8 @@ window.ICONS = {
  "flame": "<path d=\"M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z\" />",
  "circle-check": "<circle cx=\"12\" cy=\"12\" r=\"10\" /> <path d=\"m9 12 2 2 4-4\" />",
  "circle-x": "<circle cx=\"12\" cy=\"12\" r=\"10\" /> <path d=\"m15 9-6 6\" /> <path d=\"m9 9 6 6\" />",
- "rozan": "<rect x=\"5\" y=\"5\" width=\"14\" height=\"14\" rx=\"3\" /> <path d=\"M12 8.6l.9 2.5 2.5.9-2.5.9-.9 2.5-.9-2.5-2.5-.9 2.5-.9z\" fill=\"currentColor\" stroke-width=\"1\" /> <path d=\"M12 1.8v1.7M12 20.5v1.7M3.4 3.4l1.3 1.3M20.6 3.4l-1.3 1.3M3.4 20.6l1.3-1.3M20.6 20.6l-1.3-1.3\" />",
+ "rozan": "<rect x=\"5\" y=\"5\" width=\"14\" height=\"14\" rx=\"3\" fill=\"#ffefd9\" stroke-width=\"0\" /> <path d=\"M12 5v14M5 12h14\" stroke-width=\"1.5\" />",
+
  "arrow-up": "<path d=\"m5 12 7-7 7 7\" /> <path d=\"M12 19V5\" />",
  "audio-lines": "<path d=\"M2 10v3\" /> <path d=\"M6 6v11\" /> <path d=\"M10 3v18\" /> <path d=\"M14 8v7\" /> <path d=\"M18 5v13\" /> <path d=\"M22 10v3\" />",
  "bot-message-square": "<path d=\"M12 6V2H8\" /> <path d=\"m8 18-4 4V8a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2Z\" /> <path d=\"M2 12h2\" /> <path d=\"M9 11v2\" /> <path d=\"M15 11v2\" /> <path d=\"M20 12h2\" />",

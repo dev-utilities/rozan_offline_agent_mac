@@ -457,10 +457,9 @@ h3 { margin: 16px 0 6px; font-size: 11px; text-transform: uppercase; letter-spac
 .toast.toast-info { background: var(--text); color: var(--bg); }
 
 /* brand marks follow the theme like the bubble: light = pale blue tile, dark = navy glow */
-.brand-mark, .empty-mark { background: radial-gradient(circle at 50% 45%, #ffffff 0%, #e6f0fc 60%, #d3e5f8 100%); color: #1c4e96; box-shadow: inset 0 0 0 1px rgba(28,78,150,.18); }
-@media (prefers-color-scheme: dark) {
-  .brand-mark, .empty-mark { background: radial-gradient(circle at 50% 45%, #1d4f8f 0%, #0a1c3a 70%, #06122a 100%); color: #b8f2ff; box-shadow: none; }
-}
+.brand-mark, .empty-mark { background: linear-gradient(180deg, #ee9670 0%, #d6704e 55%, #bc583a 100%); color: #e89a76; box-shadow: 0 1px 2px rgba(120,55,30,.3); }
+.brand-mark { border-radius: 6px; }
+.empty-mark { border-radius: 10px; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
