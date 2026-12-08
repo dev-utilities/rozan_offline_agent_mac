@@ -7,7 +7,8 @@
  * Token: window.__AGENT_TOKEN__ (injected by the native shell), or #token=... in the URL once
  * (stored in sessionStorage, then stripped), or pasted by hand on the token screen.
  * Shell hook: when window.webkit.messageHandlers.shell exists the page shows "Open full app" and
- * posts {action: "openFullApp"} to it.
+ * posts {action: "openFullApp"} to it; in the full window (window.__ROZAN_WINDOW__ === "full") the
+ * same button collapses back to the bubble with {action: "collapse"}.
  */
 (() => {
   'use strict';
@@ -1473,8 +1474,16 @@
     if (shell) {
       show('#btn-mic');
       $('#btn-mic').addEventListener('click', () => shell.postMessage({ action: 'dictate' }));
+      // The full window collapses back to the bubble; the bubble's modal expands to the full window.
+      const inFull = window.__ROZAN_WINDOW__ === 'full';
+      const b = $('#btn-fullapp');
+      if (inFull) {
+        b.title = 'Collapse to bubble';
+        b.setAttribute('aria-label', 'Collapse to bubble');
+        b.innerHTML = '<span class="ic-wrap">' + window.icon('minimize-2', 16) + '</span>';
+      }
       show('#btn-fullapp');
-      $('#btn-fullapp').addEventListener('click', () => shell.postMessage({ action: 'openFullApp' }));
+      b.addEventListener('click', () => shell.postMessage({ action: inFull ? 'collapse' : 'openFullApp' }));
     }
   }
 

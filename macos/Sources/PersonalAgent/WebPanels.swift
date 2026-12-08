@@ -3,10 +3,10 @@ import WebKit
 
 /// Builds a web view on the core's UI with the session token injected before the page script runs.
 @MainActor
-func makeWebView(session: Core.Session, handler: WKScriptMessageHandler) -> WKWebView {
+func makeWebView(session: Core.Session, handler: WKScriptMessageHandler, kind: String = "modal") -> WKWebView {
     let config = WKWebViewConfiguration()
     let token = session.token.replacingOccurrences(of: "\\", with: "").replacingOccurrences(of: "\"", with: "")
-    let script = WKUserScript(source: "window.__AGENT_TOKEN__ = \"\(token)\";",
+    let script = WKUserScript(source: "window.__AGENT_TOKEN__ = \"\(token)\"; window.__ROZAN_WINDOW__ = \"\(kind)\";",
                               injectionTime: .atDocumentStart, forMainFrameOnly: true)
     config.userContentController.addUserScript(script)
     config.userContentController.add(handler, name: "shell")
@@ -34,9 +34,13 @@ final class Windows: NSObject, WKScriptMessageHandler, NSWindowDelegate {
     var session: Core.Session?
     var onModalShown: (() -> Void)?
     var onDictate: (() -> Void)?
+    /// true when the full window takes over (Dock icon, no bubble), false when back to the bubble.
+    var onFullMode: ((Bool) -> Void)?
+    private(set) var fullMode = false
     /// Where dictated text goes: the window whose mic button was pressed; the modal otherwise.
     var dictationTarget: WKWebView?
-    var dictatingInModal: Bool { dictationTarget == nil || dictationTarget === modalWeb }
+    var dictatingInModal: Bool { !fullMode && (dictationTarget == nil || dictationTarget === modalWeb) }
+    private var fullWeb: WKWebView? { full?.contentView as? WKWebView }
 
     var modalVisible: Bool { modal?.isVisible ?? false }
 
@@ -109,7 +113,8 @@ final class Windows: NSObject, WKScriptMessageHandler, NSWindowDelegate {
         w.title = "Rozan"
         w.minSize = NSSize(width: 760, height: 480)
         w.isReleasedWhenClosed = false
-        w.contentView = makeWebView(session: session, handler: self)
+        w.contentView = makeWebView(session: session, handler: self, kind: "full")
+        w.delegate = self
         w.center()
         w.setFrameAutosaveName("PersonalAgentFullApp")
         full = w
@@ -119,9 +124,27 @@ final class Windows: NSObject, WKScriptMessageHandler, NSWindowDelegate {
         guard session != nil else { return }
         hideModal()
         if full == nil { buildFull() }
+        fullMode = true
+        onFullMode?(true)
         NSApp.activate()
         full?.makeKeyAndOrderFront(nil)
     }
+
+    /// Back to the bubble: hide the full window (it stays loaded) and let the shell show the bubble.
+    func collapseToBubble() {
+        guard fullMode else { return }
+        fullMode = false
+        full?.orderOut(nil)
+        onFullMode?(false)
+    }
+
+    /// Closing the full window (red button) also goes back to the bubble, so Rozan never vanishes.
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if sender === full { collapseToBubble(); return false }
+        return true
+    }
+
+    func reloadFull() { fullWeb?.reload() }
 
     func reloadModal() { modalWeb?.reload() }
 
@@ -135,7 +158,7 @@ final class Windows: NSObject, WKScriptMessageHandler, NSWindowDelegate {
                  "i.value = (i.dataset.before ? i.dataset.before + ' ' : '') + t; " +
                  "i.placeholder = fin ? 'Ask anything…' : 'Listening… press ⌃⌥D to stop'; " +
                  "if (fin) delete i.dataset.before; i.dispatchEvent(new Event('input')); i.focus(); return true; })()"
-        (dictationTarget ?? modalWeb)?.evaluateJavaScript(js) { [weak self] result, _ in
+        (dictationTarget ?? (fullMode ? fullWeb : modalWeb))?.evaluateJavaScript(js) { [weak self] result, _ in
             if (result as? Bool) != true && attempt < 20 {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
                     self?.setDictation(text, final: final, attempt: attempt + 1)
@@ -151,6 +174,7 @@ final class Windows: NSObject, WKScriptMessageHandler, NSWindowDelegate {
         Task { @MainActor in
             switch action {
             case "openFullApp": self.openFullApp()
+            case "collapse": self.collapseToBubble()
             case "dictate":
                 self.dictationTarget = web            // text goes back to the window whose mic was pressed
                 self.onDictate?()

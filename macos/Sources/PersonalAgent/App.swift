@@ -11,7 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
-        app.setActivationPolicy(.regular)          // Dock icon + app menu (owner's choice, 2026-11-09)
+        app.setActivationPolicy(.accessory)        // bubble mode: no Dock icon; the full window adds it (owner's choice, 2026-12-08)
         app.run()
     }
 
@@ -99,6 +99,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         windows.onDictate = { [weak self] in self?.voice.toggle() }
+        windows.onFullMode = { [weak self] on in self?.setFullMode(on) }
         voice.onPartial = { [weak self] text in self?.windows.setDictation(text, final: false) }
         voice.onText = { [weak self] text in self?.windows.setDictation(text, final: true) }
         voice.onError = { [weak self] msg in shellLog("voice error: \(msg)"); self?.showAlert(msg) }
@@ -239,7 +240,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.orderFrontRegardless()
     }
 
-    private func toggleModal() { windows.toggleModal(near: panel.frame) }
+    private func toggleModal() {
+        if windows.fullMode { windows.openFullApp(); return }    // bubble is hidden: bring the full window forward
+        windows.toggleModal(near: panel.frame)
+    }
+
+    /// Full mode: the window with a Dock icon, no bubble. Bubble mode: the bubble only, no Dock icon.
+    private func setFullMode(_ on: Bool) {
+        if on {
+            hoverBar.orderOut(nil)
+            panel.orderOut(nil)
+            NSApp.setActivationPolicy(.regular)
+            DispatchQueue.main.async { NSApp.activate() }        // a fresh .regular app needs a turn before it can come forward
+        } else {
+            windows.hideModal()
+            NSApp.setActivationPolicy(.accessory)
+            panel.orderFrontRegardless()
+        }
+    }
 
     // MARK: hover bar: mic + quit, shown while the pointer is over the bubble or the bar
     private lazy var hoverBar = HoverBar()
@@ -355,7 +373,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task {
             _ = await core.request("POST", "/conversations")
             windows.reloadModal()
-            windows.showModal(near: panel.frame)
+            if windows.fullMode { windows.reloadFull(); windows.openFullApp() }
+            else { windows.showModal(near: panel.frame) }
         }
     }
     @objc private func menuPause() {
