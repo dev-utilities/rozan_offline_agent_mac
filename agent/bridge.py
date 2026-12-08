@@ -11,7 +11,8 @@ processes can connect. Only `agent/tools/browser.py` may call `Bridge.call` (enf
 Besides replies, the extension may send one kind of event: `{"event": "stop"}`, when the owner presses
 the Stop button or Esc on a Rozan tab. It can only stop work, never start any. The agent in turn tells
 every connected browser when a run starts and ends (`notify`), so the extension shows its Stop overlay
-only while Rozan is working.
+only while Rozan is working, and tells a browser whose extension is older than the one shipped with
+Rozan to reload it (`{"event": "update"}`), so code updates reach Chrome without a trip to chrome://extensions.
 """
 from __future__ import annotations
 
@@ -27,6 +28,21 @@ from typing import Any, Callable, Dict, List, Optional
 
 HOME = Path(os.environ.get("AGENT_HOME", "~/.personal_agent")).expanduser()
 SOCKET_PATH = HOME / "bridge.sock"
+EXTENSION_MANIFEST = Path(__file__).resolve().parents[1] / "extension" / "manifest.json"
+
+
+def bundled_extension_version(manifest: Path = EXTENSION_MANIFEST) -> Optional[str]:
+    """The extension version that ships with this copy of Rozan, or None if it cannot be read."""
+    try:
+        return str(json.loads(manifest.read_text())["version"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _older(have: str, want: str) -> bool:
+    def parts(v: str) -> tuple:
+        return tuple(int(x) if x.isdigit() else 0 for x in v.split("."))
+    return parts(have) < parts(want)
 LABELS_PATH = HOME / "browsers.json"
 
 
@@ -46,9 +62,12 @@ class Instance:
 
 
 class Bridge:
-    def __init__(self, path: Path = SOCKET_PATH, labels_path: Optional[Path] = LABELS_PATH):
+    def __init__(self, path: Path = SOCKET_PATH, labels_path: Optional[Path] = LABELS_PATH,
+                 extension_version: Optional[str] = None):
         self.path = Path(path)
         self.labels_path = labels_path
+        # A browser running an older extension than this one is told to reload itself from disk.
+        self.expected_version = extension_version if extension_version is not None else bundled_extension_version()
         self._server: Optional[socket.socket] = None
         self._instances: Dict[str, Instance] = {}
         self._lock = threading.Lock()
@@ -130,6 +149,12 @@ class Bridge:
                     if old is not None and old.conn is not conn:
                         try:
                             old.conn.close()
+                        except OSError:
+                            pass
+                    if self.expected_version and _older(inst.version, self.expected_version):
+                        try:
+                            with inst.wlock:
+                                conn.sendall((json.dumps({"event": "update", "version": self.expected_version}) + "\n").encode())
                         except OSError:
                             pass
                     if self._last_notice:

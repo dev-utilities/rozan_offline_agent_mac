@@ -142,6 +142,7 @@ async function workOn(tab) {
 }
 
 async function onAgentEvent(msg) {
+  if (msg.event === 'update') return selfUpdate(String(msg.version || ''));
   if (msg.event !== 'run') return;
   const on = !!msg.active;
   await chrome.storage.session.set({ running: on, workTab: null });
@@ -149,6 +150,16 @@ async function onAgentEvent(msg) {
     for (const t of await rozanTabs()) await overlay(t.id, 'hide');
     await releaseAll();
   }
+}
+
+// Rozan ships a newer version of this extension: reload from disk to pick it up. Not mid-run, and only
+// once per version, so a copy loaded from another folder cannot loop.
+async function selfUpdate(version) {
+  if (!version || version === chrome.runtime.getManifest().version || (await running())) return;
+  const { reloadedFor } = await chrome.storage.local.get('reloadedFor');
+  if (reloadedFor === version) return;
+  await chrome.storage.local.set({ reloadedFor: version });
+  chrome.runtime.reload();
 }
 
 // A page reload or navigation wipes the overlay; put it back while a run is going.

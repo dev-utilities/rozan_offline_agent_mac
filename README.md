@@ -74,8 +74,8 @@ Chrome extension permissions (since 0.5.0): `tabGroups` (Rozan's tabs live in an
 and types only there; drag a tab into the group to hand it over) and `debugger` (clicks and typing are sent as real
 input, so sites like Gmail respond; Chrome shows "Rozan Bridge started debugging this browser" while Rozan acts,
 and Rozan detaches when the run ends). While a run is going, Rozan's tabs show a **Stop** bar; Stop or **Esc**
-cancels the run. After updating the code, reload the extension: `chrome://extensions` → Rozan Bridge → ↻ (reload),
-then reload any open Rozan tabs.
+cancels the run. Since 0.5.7 the extension reloads itself when Rozan ships a newer version (on connect, never
+mid-run). Older copies need one manual reload: `chrome://extensions` → Rozan Bridge → ↻.
 
 The app is not notarized by Apple yet. The first time, macOS may say it can't verify the developer: open
 **System Settings → Privacy & Security** and click **Open Anyway** next to Rozan.

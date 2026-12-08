@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 @pytest.fixture
 def bridge():
     d = Path(tempfile.mkdtemp(prefix="pa", dir="/tmp"))      # short path: Unix sockets have a 104-char limit
-    b = Bridge(d / "b.sock", labels_path=d / "labels.json").start()
+    b = Bridge(d / "b.sock", labels_path=d / "labels.json", extension_version="").start()   # no update notices
     yield b
     b.stop()
 
@@ -298,3 +298,32 @@ def test_real_input_only_in_rozan_tabs_and_released_after_the_run():
     run_event = bg[bg.index("async function onAgentEvent"):].split("\n}\n")[0]
     assert "releaseAll()" in run_event                                     # detached when the run ends
     assert "data-pa-target" not in bg and "data-rozan-ref" not in bg       # targets/refs out of the page's reach
+
+
+def _first_line(version, expected):
+    d = Path(tempfile.mkdtemp(prefix="pa", dir="/tmp"))
+    b = Bridge(d / "b.sock", labels_path=d / "labels.json", extension_version=expected).start()
+    try:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.connect(str(b.path))
+        s.settimeout(0.5)
+        s.sendall((json.dumps({"hello": version, "instance": "i1", "browser": "Google Chrome"}) + "\n").encode())
+        try:
+            return json.loads(s.makefile("rb").readline() or b"null")
+        except (socket.timeout, OSError):
+            return None
+        finally:
+            s.close()
+    finally:
+        b.stop()
+
+
+def test_an_older_extension_is_told_to_reload_itself():
+    assert _first_line("0.5.5", "0.5.6") == {"event": "update", "version": "0.5.6"}
+    assert _first_line("0.5.10", "0.5.9") is None          # numeric, not text, comparison
+    assert _first_line("0.5.6", "0.5.6") is None
+
+
+def test_the_shipped_extension_version_is_read_from_its_manifest():
+    from agent.bridge import bundled_extension_version
+    assert bundled_extension_version() == json.loads((ROOT / "extension" / "manifest.json").read_text())["version"]
