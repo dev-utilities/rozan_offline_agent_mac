@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import ClassVar, Dict, List, Literal, Type
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, computed_field, model_validator
 
 
 class _Strict(BaseModel):
@@ -112,6 +112,8 @@ class EmailList(_Strict):
     @classmethod
     def _first_rows(cls, data):
         # A display-only table: a malformed row is dropped (not repaired), the good rows are kept, first 20.
+        if isinstance(data, dict):
+            data = {k: v for k, v in data.items() if k != "to_delete"}   # computed below, never taken from a model
         if isinstance(data, dict) and isinstance(data.get("rows"), list):
             good = []
             for r in data["rows"]:
@@ -123,6 +125,16 @@ class EmailList(_Strict):
         return data
 
     rows: List[EmailRow] = Field(max_length=20, default_factory=list)
+    planner_note: ClassVar[str] = "to_delete: list of the subjects with delete=true (computed by code; use as ask.choose options)."
+
+    @computed_field
+    @property
+    def to_delete(self) -> List[str]:
+        out: List[str] = []
+        for r in self.rows:
+            if r.delete and r.subject not in out:
+                out.append(r.subject)
+        return out
     shape: ClassVar[str] = ('"rows": [{"sender": str, "subject": str, "preview": str (at most 8 words), '
                             '"delete": bool, "reason": str (short)}] (at most 20, in page order). '
                             'delete=true for ads, sales, promotions, newsletters, digests and routine social/app '
@@ -146,5 +158,7 @@ def catalog() -> str:
     lines = []
     for name, model in SCHEMAS.items():
         fields = getattr(model, "shape", None) or ", ".join(f"{k}: {v.annotation}" for k, v in model.model_fields.items())
+        if getattr(model, "planner_note", None):
+            fields += ". " + model.planner_note
         lines.append(f"- {name}: {model.__doc__.strip() if model.__doc__ else ''} Fields: {fields}")
     return "\n".join(lines)

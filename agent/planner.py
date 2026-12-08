@@ -127,7 +127,17 @@ EXAMPLE for "which of my emails can be deleted?":
  {"id":"page","tool":"browser.read","args":{}},
  {"id":"v","quarantine":{"input":{"$ref":"page.text"},"schema":"EmailList","question":"List the emails shown and say which look safe to delete."}},
  {"id":"s","tool":"show","args":{"text":{"$ref":"v"}}}
-]}"""
+]}
+EXAMPLE for "delete the emails you suggested" (you never see the table: the owner picks, then each pick is trashed):
+{"goal":"Move the suggested emails to Trash after the owner picks them","steps":[
+ {"id":"open","tool":"browser.open","args":{"url":"https://mail.google.com/mail/u/0/#inbox"}},
+ {"id":"page","tool":"browser.read","args":{}},
+ {"id":"v","quarantine":{"input":{"$ref":"page.text"},"schema":"EmailList","question":"List the emails shown and say which look safe to delete."}},
+ {"id":"pick","tool":"ask.choose","args":{"question":"Move these emails to Trash? Untick any to keep.","options":{"$ref":"v.to_delete"},"suggested":{"$ref":"v.to_delete"},"multiple":true}},
+ {"id":"each","foreach":{"$ref":"pick"},"as":"p","steps":[{"id":"del","tool":"browser.gmail_trash","args":{"subject":{"$ref":"p"}}}]},
+ {"id":"done","tool":"show","args":{"text":{"$ref":"pick"}}}
+]}
+If the owner names emails to keep (e.g. "skip X"), still ask: they untick X in the list."""
 
 
 def pick_example(tool_names) -> str:
@@ -198,7 +208,7 @@ class Planner:
         for attempt in range(retries + 1):
             text = self.llm.complete_json(self.system, user)
             try:
-                plan = Plan.model_validate(extract_json(text))
+                plan = Plan.model_validate(repair_steps(extract_json(text)))
             except (ValueError, ValidationError) as e:
                 err = e
                 user = (f"{request_line}\n\nYour previous reply was not a valid plan ({str(e).splitlines()[0][:200]}). "
@@ -214,6 +224,29 @@ class Planner:
             user = (f"{request_line}\n\nYour previous plan used tools that do not exist: {', '.join(unknown)}. "
                     f"Use only these tools: {', '.join(sorted(self.tool_names))}. Return the corrected JSON plan only.")
         raise PlanError(f"planner produced an invalid plan: {err}\n--- raw ---\n{text[:2000]}") from err
+
+
+def repair_steps(obj):
+    """Fix one shape small models often write for a loop: {"id","tool":"foreach","args":{"$ref":X,"as":Y},
+    "steps":[...]} becomes {"id","foreach":{"$ref":X},"as":Y,"steps":[...]}. Only the shape changes; the
+    result is validated like any other plan."""
+    def fix(st):
+        if not isinstance(st, dict):
+            return st
+        if st.get("tool") == "foreach" and isinstance(st.get("steps"), list):
+            a = st.get("args") if isinstance(st.get("args"), dict) else {}
+            ref = a.get("$ref") if "$ref" in a else (a.get("foreach") or a.get("items") or a.get("list"))
+            if isinstance(ref, dict):
+                ref = ref.get("$ref")
+            loop_var = a.get("as") or st.get("as")
+            if isinstance(ref, str) and isinstance(loop_var, str):
+                st = {"id": st.get("id"), "foreach": {"$ref": ref}, "as": loop_var, "steps": st["steps"]}
+        if isinstance(st.get("steps"), list):
+            st = {**st, "steps": [fix(x) for x in st["steps"]]}
+        return st
+    if isinstance(obj, dict) and isinstance(obj.get("steps"), list):
+        obj = {**obj, "steps": [fix(x) for x in obj["steps"]]}
+    return obj
 
 
 def _walk_tools(steps):

@@ -153,3 +153,30 @@ def test_cut_off_reader_reply_is_recovered_for_tables_only():
     assert [r["subject"] for r in v["rows"]] == ["Sale"]
     with pytest.raises(QuarantineError):
         QuarantinedReader(FakeLLM(['{"answer": "cut', '{"answer": "cut'])).ask("q", taint("p", "browser.read"), "Answer")
+
+
+def test_to_delete_is_computed_by_code_not_taken_from_the_model():
+    from agent.schemas import EmailList
+    v = EmailList.model_validate({"to_delete": ["Mom"], "rows": [
+        {"subject": "Sale", "delete": True}, {"subject": "Mom", "delete": False}, {"subject": "Sale", "delete": True}]})
+    assert v.to_delete == ["Sale"] and v.model_dump()["to_delete"] == ["Sale"]
+
+
+def test_gmail_trash_only_takes_subjects_the_owner_picked():
+    from pathlib import Path
+    from agent.policy import Policy, PolicyViolation
+    import pytest
+    pol = Policy.load(Path(__file__).resolve().parents[1] / "policy.yaml")
+    pol.check_flow("browser.gmail_trash", frozenset({"user"}))
+    with pytest.raises(PolicyViolation):
+        pol.check_flow("browser.gmail_trash", frozenset({"browser", "quarantine"}))
+
+
+def test_foreach_written_as_a_tool_is_repaired():
+    from agent.planner import ForEachStep, Plan, repair_steps
+    raw = {"goal": "g", "steps": [{"id": "pick", "tool": "ask.choose", "args": {"question": "q", "options": ["a"]}},
+           {"id": "each", "tool": "foreach", "args": {"$ref": "pick", "as": "p"},
+            "steps": [{"id": "d", "tool": "browser.gmail_trash", "args": {"subject": {"$ref": "p"}}}]}]}
+    plan = Plan.model_validate(repair_steps(raw))
+    loop = plan.steps[1]
+    assert isinstance(loop, ForEachStep) and loop.foreach == {"$ref": "pick"} and loop.item == "p"

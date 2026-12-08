@@ -67,6 +67,8 @@ tools:
   browser.read:  {allow_sources: [user, planner],                            approval: false}
   browser.click: {allow_sources: [user, planner],                            approval: true, risk: high}
   browser.type:  {allow_sources: [user, planner],                            approval: true, risk: high}
+  # One email to Gmail's Trash (30-day recovery), by a subject the owner picked.
+  browser.gmail_trash: {allow_sources: [user, planner],                      approval: true}
   browser.screenshot: {allow_sources: [user, planner],                       approval: false}
   browser.list:  {allow_sources: [user, planner],                            approval: false}
   browser.controls: {allow_sources: [user, planner],                         approval: false}

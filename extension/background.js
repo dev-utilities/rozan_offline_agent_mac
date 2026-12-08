@@ -129,19 +129,31 @@ async function overlay(tabId, fn, args = []) {
   }
 }
 
+// The overlay (Stop bar, Rozan's tab icon, cursor) is shown only on the tab Rozan is working in right now.
+async function workTab() {
+  try { return (await chrome.storage.session.get('workTab')).workTab || null; } catch (e) { return null; }
+}
+async function workOn(tab) {
+  if (!tab || !(await running())) return;
+  const prev = await workTab();
+  if (prev && prev !== tab.id) await overlay(prev, 'hide');
+  await chrome.storage.session.set({ workTab: tab.id });
+  await overlay(tab.id, 'show');
+}
+
 async function onAgentEvent(msg) {
   if (msg.event !== 'run') return;
   const on = !!msg.active;
-  await chrome.storage.session.set({ running: on });
-  for (const t of await rozanTabs()) {
-    if (on) await overlay(t.id, 'show'); else await overlay(t.id, 'hide');
+  await chrome.storage.session.set({ running: on, workTab: null });
+  if (!on) {
+    for (const t of await rozanTabs()) await overlay(t.id, 'hide');
+    await releaseAll();
   }
-  if (!on) await releaseAll();
 }
 
 // A page reload or navigation wipes the overlay; put it back while a run is going.
 chrome.tabs.onUpdated.addListener(async (tabId, info, tab) => {
-  if (info.status === 'complete' && (await running()) && (await inRozanGroup(tab))) overlay(tabId, 'show');
+  if (info.status === 'complete' && (await running()) && tabId === (await workTab())) overlay(tabId, 'show');
 });
 
 // Stop / Esc in a Rozan tab. Accepted only from this extension's own overlay in a Rozan tab.
@@ -201,6 +213,47 @@ async function inPage(func, args = [], tab = null) {
 // ---- functions injected into the page (must be self-contained) ----------------------------------
 function pageRead(maxChars) {
   return { title: document.title, url: location.href, text: (document.body ? document.body.innerText : '').slice(0, maxChars) };
+}
+
+// Gmail list view: aim at one email row's checkbox (by its subject as shown), or at the toolbar Delete
+// button once exactly that one email is selected. Gmail's rows are not buttons, so the generic resolver
+// cannot reach them. Sets window.__rozanTarget for the click handler.
+function pageGmailPick(subject, what) {
+  const norm = (s) => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const strip = (s) => norm(s).replace(/(\.\.\.|…)$/, '').trim();
+  const visible = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  if (!/^https:\/\/mail\.google\.com\//.test(location.href)) return { __error: 'this tab is not Gmail' };
+  const rows = Array.from(document.querySelectorAll('tr.zA')).filter(visible);
+  const subj = (row) => { const b = row.querySelector('.bog'); return b ? b.innerText : ''; };
+  const want = strip(subject);
+  if (!want) return { __error: 'no subject given' };
+  const same = (row) => { const s = norm(subj(row)); return s === norm(subject) || (want.length >= 8 && s.startsWith(want)); };
+  const boxOf = (row) => row.querySelector('[role=checkbox]');
+  const checked = rows.filter((r) => { const b = boxOf(r); return b && b.getAttribute('aria-checked') === 'true'; });
+  const aim = (el, label) => {
+    window.__rozanTarget = el;
+    const r = el.getBoundingClientRect();
+    return { label, rect: [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)], page: location.href };
+  };
+  if (what === 'row') {
+    if (checked.length) return { __error: checked.length + ' email(s) are already selected in Gmail; clear the selection first' };
+    const row = rows.find(same);
+    if (!row) return { __error: 'no email with the subject "' + subject + '" is on this page' };
+    const box = boxOf(row);
+    if (!box) return { __error: 'that email row has no checkbox' };
+    return aim(box, subj(row));
+  }
+  if (what === 'delete') {
+    // Only ever delete exactly the one email that was just ticked.
+    if (checked.length !== 1 || !same(checked[0])) {
+      return { __error: 'expected exactly the email "' + subject + '" to be selected, found ' + checked.length + ' selected' };
+    }
+    const btn = Array.from(document.querySelectorAll('[role=button][aria-label="Delete"],[role=button][data-tooltip="Delete"]'))
+      .filter((b) => visible(b) && !b.closest('tr.zA'))[0];
+    if (!btn) return { __error: 'Gmail\'s Delete button is not visible' };
+    return aim(btn, 'Delete');
+  }
+  return { __error: 'unknown step' };
 }
 
 // Find a visible control by its label: aria-label, tooltip, placeholder, title, or visible text.
@@ -440,7 +493,7 @@ const short = (s) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s
 async function withStatus(text, fn) {
   const tab = await activeTab();
   const mine = (await running()) && (await inRozanGroup(tab));
-  if (mine) await overlay(tab.id, 'status', [text]);
+  if (mine) { await workOn(tab); await overlay(tab.id, 'status', [text]); }
   try { return await fn(tab); } finally { if (mine) await overlay(tab.id, 'done'); }
 }
 
@@ -449,10 +502,21 @@ const HANDLERS = {
   ping: async () => ({ pong: true, ...(await identity()) }),
   open: async ({ url }) => {
     if (!/^https?:\/\//i.test(url || '')) throw new Error('only http(s) URLs');
-    const tab = await chrome.tabs.create({ url, active: true });
-    await waitLoaded(tab.id);
-    try { await addToGroup(tab); } catch (e) { /* groups unsupported (e.g. some Chromium forks): still open */ }
-    if (await running()) await overlay(tab.id, 'show');
+    // Reuse Rozan's own tab for the same site (e.g. Gmail) instead of opening a new tab every run.
+    const host = new URL(url).host;
+    const same = (await rozanTabs()).find((t) => { try { return new URL(t.url).host === host; } catch (e) { return false; } });
+    let tab;
+    if (same) {
+      const onlyHash = (same.url || '').split('#')[0] === url.split('#')[0];
+      tab = await chrome.tabs.update(same.id, { url, active: true });
+      try { await chrome.windows.update(same.windowId, { focused: true }); } catch (e) { /* ignore */ }
+      if (onlyHash) await new Promise((ok) => setTimeout(ok, 1200)); else await waitLoaded(tab.id);
+    } else {
+      tab = await chrome.tabs.create({ url, active: true });
+      await waitLoaded(tab.id);
+      try { await addToGroup(tab); } catch (e) { /* groups unsupported (e.g. some Chromium forks): still open */ }
+    }
+    await workOn(tab);
     const t = await chrome.tabs.get(tab.id);
     return { tabId: t.id, url: t.url, title: t.title, group: await inRozanGroup(t) };
   },
@@ -469,10 +533,15 @@ const HANDLERS = {
     return inPage(pageResolve, [String(target || ''), kind === 'field' ? 'field' : 'control', index ?? null,
       ref ? String(ref) : null, refName ?? null], tab);
   },
+  gmailPick: async ({ subject, what }) => {
+    const tab = await actTab();
+    return inPage(pageGmailPick, [String(subject || ''), what === 'delete' ? 'delete' : 'row'], tab);
+  },
   snapshot: async ({ limit }) => withStatus('Looking at the page…',
     (tab) => inPage(pageSnapshot, [Math.max(1, Math.min(limit || 120, 300))], tab)),
   click: async ({ label }) => {
     const tab = await actTab();
+    await workOn(tab);
     const aim = await inPage(pageAim, ['control'], tab);
     await overlay(tab.id, 'point', [aim.rect, aim.x, aim.y, 'Clicking ' + short(label)]);
     const at = await inPage(pageAim, ['control'], tab);          // again: the page may have moved meanwhile
@@ -491,6 +560,7 @@ const HANDLERS = {
   },
   type: async ({ text, submit, label }) => {
     const tab = await actTab();
+    await workOn(tab);
     text = String(text || '');
     const aim = await inPage(pageAim, ['field'], tab);
     await overlay(tab.id, 'point', [aim.rect, aim.x, aim.y, 'Typing in ' + short(label)]);

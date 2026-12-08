@@ -112,6 +112,17 @@ def register(reg: Registry, policy) -> None:
         r = bridge.call("click", {"label": _label(target)}, browser=browser) or {}
         return {"clicked": ev, "method": r.get("method", "")}              # evidence captured by code, not described by a model
 
+    def gmail_trash(subject: str):
+        """Move one email (picked by the owner, by its subject as shown) to Gmail's Trash in the open Gmail
+        tab: tick only its row, check that only it is selected, then press Gmail's Delete. Trash keeps it
+        30 days."""
+        need_bridge()
+        row = bridge.call("gmailPick", {"subject": subject, "what": "row"}) or {}
+        bridge.call("click", {"label": "Select " + _label(row.get("label") or subject)})
+        bridge.call("gmailPick", {"subject": subject, "what": "delete"})
+        bridge.call("click", {"label": "Delete"})
+        return {"trashed": True, "subject": row.get("label") or subject}
+
     def browser_type(target: str, text: str, submit: bool = False, browser: str | None = None):
         ev = _resolve(target, "field", None, browser)
         r = bridge.call("type", {"text": text, "submit": bool(submit), "label": _label(target)}, browser=browser)
@@ -164,6 +175,11 @@ def register(reg: Registry, policy) -> None:
                      "optionally press Enter.",
                      {"target": "field label you write yourself, or an option the owner picked from browser.snapshot", "text": "text to type", "submit": "true/false", "browser": "OMIT unless the user named a browser; then their exact words"},
                      source="browser", required=["target", "text"], returns="{field, typed, submitted}"))
+    reg.add(ToolSpec("browser.gmail_trash", gmail_trash,
+                     "In the open Gmail tab, move ONE email to Trash (recoverable for 30 days) by its subject as shown. "
+                     "The subject must be one the owner picked with ask.choose.",
+                     {"subject": "an email subject the owner picked"}, source="browser", required=["subject"],
+                     returns="{trashed, subject}"))
     reg.add(ToolSpec("browser.screenshot", browser_screenshot, "Save a screenshot of Chrome's current tab.",
                      {"browser": "OMIT unless the user named a browser; then their exact words"}, source="browser", returns="{path, url, title}"))
     reg.add(ToolSpec("browser.snapshot", browser_snapshot,

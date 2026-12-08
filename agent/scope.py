@@ -18,7 +18,7 @@ from .planner import ForEachStep, Plan, Step, ToolStep
 CAPABILITIES: Dict[str, tuple[str, FrozenSet[str]]] = {
     "mail.read":    ("list and read emails", frozenset({"gmail.list", "gmail.get"})),
     "mail.organize": ("label, archive or mark emails read", frozenset({"gmail.label", "gmail.archive", "gmail.mark_read"})),
-    "mail.trash":   ("move emails to Trash", frozenset({"gmail.trash"})),
+    "mail.trash":   ("move emails to Trash", frozenset({"gmail.trash", "browser.gmail_trash"})),
     "mail.send":    ("send an email", frozenset({"gmail.send"})),
     "files.read":   ("list and read files", frozenset({"fs.list", "fs.read"})),
     "files.write":  ("create or change files", frozenset({"fs.write"})),
