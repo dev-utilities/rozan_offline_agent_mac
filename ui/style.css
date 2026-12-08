@@ -1,11 +1,11 @@
-/* Rozan web UI — a calm, Claude-desktop-like layout in Rozan's blue/cyan palette.
+/* Rozan web UI — a calm, Claude-desktop-like layout in Rozan's warm terracotta palette.
  * Narrow (< 720px): the modal next to the bubble. Wide: the full app window with a sidebar. */
 :root {
-  --bg: #f7f9fc; --side: #eef2f8; --surface: #ffffff; --surface-2: #eef2f7; --surface-3: #e3e9f2;
-  --border: #e1e7ef; --border-strong: #cfd8e5;
-  --text: #16181d; --muted: #616977; --faint: #969eab;
-  --accent: #1f6fd1; --accent-2: #18b4dc; --accent-text: #ffffff; --accent-soft: #e6f0fc;
-  --bubble: #e9f1fb; --bubble-text: #12233d;
+  --bg: #faf8f5; --side: #f3efe8; --surface: #ffffff; --surface-2: #f2ede5; --surface-3: #e9e2d7;
+  --border: #e7e0d5; --border-strong: #d8cebf;
+  --text: #1f1d1a; --muted: #6b655c; --faint: #a19a8f;
+  --accent: #c2603e; --accent-2: #e08a5f; --accent-text: #ffffff; --accent-soft: #f8e9e1;
+  --bubble: #f1e9df; --bubble-text: #2a2118;
   --danger: #d93a40; --danger-soft: #fdeceb; --warn: #b8730a; --warn-soft: #fff4de; --ok: #1f9a63;
   --untrusted-bg: #fffaf0; --untrusted-border: #f0d7a0; --untrusted-text: #7a5300;
   --quarantine: #7c5cd6;
@@ -19,11 +19,11 @@
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #0d1424; --side: #0a101d; --surface: #141d30; --surface-2: #1b263c; --surface-3: #243150;
-    --border: #233049; --border-strong: #2f3f5e;
-    --text: #e9ecf2; --muted: #a3abba; --faint: #6c7586;
-    --accent: #4a9bf6; --accent-2: #2fd0f0; --accent-soft: #14294a;
-    --bubble: #1d2c48; --bubble-text: #e6eefb;
+    --bg: #262624; --side: #1f1e1d; --surface: #30302e; --surface-2: #383835; --surface-3: #43423f;
+    --border: #3d3c39; --border-strong: #52504c;
+    --text: #ece9e3; --muted: #b5afa5; --faint: #7d786f;
+    --accent: #e0805c; --accent-2: #eea07c; --accent-soft: #4a3128;
+    --bubble: #3a3836; --bubble-text: #f1ece4;
     --danger: #ff6369; --danger-soft: #3a1c22; --warn: #f0b440; --warn-soft: #33270f; --ok: #3dd68c;
     --untrusted-bg: #2a2416; --untrusted-border: #5c4a22; --untrusted-text: #f1d48f;
     --quarantine: #b39dff;
@@ -457,9 +457,7 @@ h3 { margin: 16px 0 6px; font-size: 11px; text-transform: uppercase; letter-spac
 .toast.toast-info { background: var(--text); color: var(--bg); }
 
 /* brand marks follow the theme like the bubble: light = pale blue tile, dark = navy glow */
-.brand-mark, .empty-mark { background: linear-gradient(180deg, #ee9670 0%, #d6704e 55%, #bc583a 100%); color: #e89a76; box-shadow: 0 1px 2px rgba(120,55,30,.3); }
-.brand-mark { border-radius: 6px; }
-.empty-mark { border-radius: 10px; }
+.brand-mark img, .empty-mark img { width: 100%; height: 100%; display: block; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }

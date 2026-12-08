@@ -4,6 +4,7 @@
 //   swift scripts/make_icon.swift iconset <out.iconset>      app icon sizes, light (then: iconutil -c icns)
 //   swift scripts/make_icon.swift extension <dir>            icon16/32/48/128.png for the Chrome extension, light
 //   swift scripts/make_icon.swift bubble <dir>               bubble-light.png / bubble-dark.png (round, 2x)
+//   swift scripts/make_icon.swift ui <dir>                   rozan.png for the web UI (sidebar logo)
 //   swift scripts/make_icon.swift preview <dir>              icon-light.png / icon-dark.png at 1024 px
 import AppKit
 
@@ -105,9 +106,11 @@ case "extension":
     for px in [16, 32, 48, 128] { write(png(px, .light, px >= 48 ? .tile : .square), "icon\(px).png") }
 case "bubble":
     write(png(104, .light, .circle), "bubble-light.png"); write(png(104, .dark, .circle), "bubble-dark.png")
+case "ui":
+    write(png(128, .light, .square), "rozan.png")
 case "preview":
     write(png(1024, .light, .tile), "icon-light.png"); write(png(1024, .dark, .tile), "icon-dark.png")
     write(png(208, .light, .circle), "bubble-light.png"); write(png(208, .dark, .circle), "bubble-dark.png")
 default:
-    fatalError("mode: iconset | extension | bubble | preview")
+    fatalError("mode: iconset | extension | bubble | ui | preview")
 }

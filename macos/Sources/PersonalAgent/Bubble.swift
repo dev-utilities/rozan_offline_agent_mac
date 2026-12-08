@@ -112,7 +112,7 @@ final class BubbleView: NSView {
         circle.colors = colors.map(\.cgColor)
         circle.borderWidth = 0
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            ring.strokeColor = NSColor.controlAccentColor.cgColor
+            ring.strokeColor = NSColor(srgbRed: 0.88, green: 0.50, blue: 0.36, alpha: 1).cgColor
             dot.borderColor = NSColor.windowBackgroundColor.cgColor
         }
         glyph.contentTintColor = .white

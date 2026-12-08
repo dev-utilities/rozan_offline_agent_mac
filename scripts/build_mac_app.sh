@@ -21,6 +21,7 @@ cp Resources/*.svg "$APP/Contents/Resources/"
 ICONSET="$ROOT/macos/.build/AppIcon.iconset"
 rm -rf "$ICONSET" && swift "$ROOT/scripts/make_icon.swift" iconset "$ICONSET"
 swift "$ROOT/scripts/make_icon.swift" extension "$ROOT/extension/icons"
+swift "$ROOT/scripts/make_icon.swift" ui "$ROOT/ui"
 swift "$ROOT/scripts/make_icon.swift" bubble "$APP/Contents/Resources"
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 # small native helpers the Python core calls (run as children of the app, so they share its permissions)
