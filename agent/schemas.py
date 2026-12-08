@@ -151,7 +151,7 @@ class EmailList(_Strict):
             if r.delete and label not in out:
                 out.append(label)
         return out
-    shape: ClassVar[str] = ('"rows": [{"sender": str, "subject": str, "preview": str (at most 8 words), '
+    shape: ClassVar[str] = ('"rows": [{"sender": str, "subject": str, "preview": str (at most 8 words, ending with the date shown for the email, e.g. \"Payment sent Dec 7\"), '
                             '"delete": bool, "reason": str (short)}] (at most 20, in page order). '
                             'If the owner\'s request says which emails (a sender, topic or kind), delete=true for '
                             'exactly the emails that match it and false for every other. Otherwise delete=true for ads, sales, promotions, newsletters, digests and routine social/app '

@@ -253,6 +253,9 @@ function pageGmailPick(emails, what, n) {
   const subj = (row) => { const b = row.querySelector('.bog'); return b ? b.innerText : ''; };
   const snip = (row) => { const b = row.querySelector('.y2'); return b ? b.innerText.replace(/^\s*-\s*/, '') : ''; };
   const from = (row) => { const b = row.querySelector('[email]'); return b ? (b.getAttribute('name') || '') + ' ' + b.getAttribute('email') : ''; };
+  const when = (row) => { const b = row.querySelector('td.xW span, .xW span'); return b ? b.innerText : ''; };
+  const hasWord = (text, word) => { const t = norm(text), w = norm(word);
+    return !!w && new RegExp('(^|[^a-z0-9])' + w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '($|[^a-z0-9])').test(t); };
   const sameSubj = (s, want) => { const a = norm(s), w = strip(want); return !!w && (a === norm(want) || (w.length >= 8 && a.startsWith(w))); };
   const boxOf = (row) => row.querySelector('[role=checkbox]');
   const isChecked = (row) => { const b = boxOf(row); return !!b && b.getAttribute('aria-checked') === 'true'; };
@@ -271,6 +274,8 @@ function pageGmailPick(emails, what, n) {
     const pv = norm(w.preview).slice(0, 25);
     if (c.length > 1 && pv) narrow((i) => norm(snip(rows[i])).includes(pv));
     if (c.length > 1 && norm(w.sender) && w.sender !== '-') narrow((i) => norm(from(rows[i])).includes(norm(w.sender)));
+    // Same subject and sender: the date Gmail shows on the row (e.g. "Dec 7") tells them apart.
+    if (c.length > 1) narrow((i) => hasWord(w.preview + ' ' + w.subject, when(rows[i])));
     if (c.length > 1) {
       // Still several: fine only if the owner picked every email with this subject on the page.
       const asked = wants.filter((x) => sameSubj(x.subject, w.subject) || sameSubj(w.subject, x.subject)).length;
