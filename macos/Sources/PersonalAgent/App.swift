@@ -136,6 +136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func coreReady(_ s: Core.Session) {
         windows.reset()
         windows.session = s
+        windows.preloadFullApp()      // page loads in the background; a Dock click just shows it
         startPolling()
     }
 

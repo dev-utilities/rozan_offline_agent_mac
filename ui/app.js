@@ -647,7 +647,8 @@
     card.append(args);
     const yes = el('button', { class: 'btn btn-primary', type: 'button', text: 'Approve', 'data-decision': 'yes' });
     const no = el('button', { class: 'btn btn-danger', type: 'button', text: 'Deny', 'data-decision': 'no' });
-    const all = el('button', { class: 'btn btn-ghost', type: 'button', text: `Approve all ${evt.tool} this run`, 'data-decision': 'all' });
+    const all = el('button', { class: 'btn btn-outline', type: 'button', text: `Approve all ${evt.tool} this run`, 'data-decision': 'all',
+      title: 'Approve this step and every later step of this run that uses the same tool' });
     // Manual / Unfiltered steps always ask: no "approve all" for those
     if (evt.approve_all === false) all.classList.add('hidden');
     const row = el('div', { class: 'actions-row' }, yes, no, all);
@@ -676,7 +677,13 @@
     for (const opt of evt.options || []) {
       const input = el('input', { type: evt.multiple ? 'checkbox' : 'radio', name, value: opt });
       input.checked = (evt.suggested || []).includes(opt);
-      list.append(el('label', { class: 'choice-opt' }, input, el('span', { class: 'show-text', text: opt })));
+      // "sender | subject | preview" labels (email lists) are shown as three parts; anything else as plain text
+      const parts = String(opt).split(' | ');
+      const body = parts.length === 3
+        ? el('span', { class: 'choice-mail' }, el('span', { class: 'cm-sender', text: parts[0] }),
+          el('span', { class: 'cm-subject', text: parts[1] }), el('span', { class: 'cm-preview', text: parts[2] }))
+        : el('span', { class: 'show-text', text: opt });
+      list.append(el('label', { class: 'choice-opt' }, input, body));
     }
     const ok = el('button', { class: 'btn btn-primary', type: 'button', text: 'Confirm' });
     const none = el('button', { class: 'btn btn-ghost', type: 'button', text: 'None of these' });
@@ -687,7 +694,17 @@
     };
     ok.addEventListener('click', () => send($$('input:checked', list).map((i) => i.value)));
     none.addEventListener('click', () => send([]));
-    card.append(list, el('div', { class: 'actions-row' }, ok, none));
+    const row = el('div', { class: 'actions-row' }, ok, none);
+    if (evt.multiple && (evt.options || []).length > 1) {
+      const boxes = $$('input', list);
+      const all = el('button', { class: 'btn btn-outline', type: 'button' });
+      const label = () => { all.textContent = boxes.every((b) => b.checked) ? 'Clear all' : 'Select all'; };
+      all.addEventListener('click', () => { const on = !boxes.every((b) => b.checked); boxes.forEach((b) => { b.checked = on; }); label(); });
+      list.addEventListener('change', label);
+      label();
+      row.append(all);
+    }
+    card.append(list, row);
     r.cards.append(card);
     card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
@@ -696,7 +713,8 @@
     const card = stream.querySelector(`.card-choice[data-choice-id="${evt.choice_id}"]`);
     if (!card) return;
     const by = evt.by === 'timeout' ? ' (timed out)' : evt.by === 'cancel' ? ' (run stopped)' : '';
-    const picked = evt.selected && evt.selected.length ? 'You picked: ' + evt.selected.join(', ') : 'Nothing picked';
+    const n = (evt.selected || []).length;
+    const picked = !n ? 'Nothing picked' : n > 3 ? `You picked ${n} items` : 'You picked: ' + evt.selected.join(', ');
     card.querySelector('.choice-list').classList.add('hidden');
     card.querySelector('.actions-row').replaceChildren(el('span', { class: 'resolved resolved-yes', text: picked + by }));
     card.classList.add('card-resolved');

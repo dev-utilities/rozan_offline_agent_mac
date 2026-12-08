@@ -96,20 +96,29 @@ final class Windows: NSObject, WKScriptMessageHandler, NSWindowDelegate {
     }
 
     // MARK: full app
+    /// Builds the full window (and loads its page) without showing it, so the first Dock click is instant.
+    func preloadFullApp() {
+        guard session != nil, full == nil else { return }
+        buildFull()
+    }
+
+    private func buildFull() {
+        guard let session, full == nil else { return }
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 760),
+                         styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        w.title = "Rozan"
+        w.minSize = NSSize(width: 760, height: 480)
+        w.isReleasedWhenClosed = false
+        w.contentView = makeWebView(session: session, handler: self)
+        w.center()
+        w.setFrameAutosaveName("PersonalAgentFullApp")
+        full = w
+    }
+
     func openFullApp() {
-        guard let session else { return }
+        guard session != nil else { return }
         hideModal()
-        if full == nil {
-            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 760),
-                             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-            w.title = "Rozan"
-            w.minSize = NSSize(width: 760, height: 480)
-            w.isReleasedWhenClosed = false
-            w.contentView = makeWebView(session: session, handler: self)
-            w.center()
-            w.setFrameAutosaveName("PersonalAgentFullApp")
-            full = w
-        }
+        if full == nil { buildFull() }
         NSApp.activate()
         full?.makeKeyAndOrderFront(nil)
     }

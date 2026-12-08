@@ -159,7 +159,9 @@ def test_to_delete_is_computed_by_code_not_taken_from_the_model():
     from agent.schemas import EmailList
     v = EmailList.model_validate({"to_delete": ["Mom"], "rows": [
         {"subject": "Sale", "delete": True}, {"subject": "Mom", "delete": False}, {"subject": "Sale", "delete": True}]})
-    assert v.to_delete == ["Sale"] and v.model_dump()["to_delete"] == ["Sale"]
+    assert v.to_delete == ["- | Sale | "] and v.model_dump()["to_delete"] == ["- | Sale | "]
+    w = EmailList.model_validate({"rows": [{"sender": "Shop | US", "subject": "Big sale", "preview": "25% off", "delete": True}]})
+    assert w.to_delete == ["Shop / US | Big sale | 25% off"]
 
 
 def test_gmail_trash_only_takes_subjects_the_owner_picked():
@@ -180,3 +182,39 @@ def test_foreach_written_as_a_tool_is_repaired():
     plan = Plan.model_validate(repair_steps(raw))
     loop = plan.steps[1]
     assert isinstance(loop, ForEachStep) and loop.foreach == {"$ref": "pick"} and loop.item == "p"
+
+
+def test_keep_rule_steps_aside_only_for_what_the_owner_named():
+    from agent.schemas import OWNER_REQUEST, EmailList
+    rows = {"rows": [{"sender": "Bank of America", "subject": "You received money with Zelle", "preview": "$20 from Sam",
+                      "delete": True, "reason": "matches"},
+                     {"sender": "Chase", "subject": "Your statement is ready", "preview": "view it", "delete": True}]}
+    assert EmailList.model_validate(rows).to_delete == []          # no request: both kept
+    tok = OWNER_REQUEST.set("delete bank of america emails about zelle transactions")
+    try:
+        t = EmailList.model_validate(rows)
+    finally:
+        OWNER_REQUEST.reset(tok)
+    assert t.to_delete == ["Bank of America | You received money with Zelle | $20 from Sam"]
+
+
+def test_reader_question_carries_the_owners_request(policy, audit):
+    from agent.executor import Executor
+    from agent.planner import Plan
+    from agent.quarantine import QuarantinedReader
+    from agent.tools import Registry, ToolSpec
+    seen = []
+
+    class LLM:
+        def complete_json(self, system, user):
+            seen.append(user)
+            return json.dumps({"rows": []})
+    reg = Registry()
+    reg.add(ToolSpec("browser.read", lambda: {"text": "inbox"}, "", {}, source="browser"))
+    plan = Plan.model_validate({"goal": "g", "steps": [
+        {"id": "page", "tool": "browser.read", "args": {}},
+        {"id": "v", "quarantine": {"input": {"$ref": "page.text"}, "schema": "EmailList",
+                                   "question": "List the emails shown and say which look safe to delete."}}]})
+    Executor(policy, reg, QuarantinedReader(LLM()), None, audit, printer=lambda *a, **k: None,
+             request="delete my zelle emails").run(plan)
+    assert "delete my zelle emails" in seen[0]

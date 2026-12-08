@@ -112,16 +112,31 @@ def register(reg: Registry, policy) -> None:
         r = bridge.call("click", {"label": _label(target)}, browser=browser) or {}
         return {"clicked": ev, "method": r.get("method", "")}              # evidence captured by code, not described by a model
 
-    def gmail_trash(subject: str):
-        """Move one email (picked by the owner, by its subject as shown) to Gmail's Trash in the open Gmail
-        tab: tick only its row, check that only it is selected, then press Gmail's Delete. Trash keeps it
-        30 days."""
+    def gmail_trash(emails=None, subject: str | None = None):
+        """Move the emails the owner picked to Gmail's Trash in the open Gmail tab, in one go: tick each picked
+        row (or Gmail's select-all box when every email on the page was picked), check that exactly those are
+        selected, then press Delete once. Trash keeps them 30 days. `emails`: picks as shown in the checklist
+        ("sender | subject | preview") or bare subjects; `subject`: one pick (older plans)."""
         need_bridge()
-        row = bridge.call("gmailPick", {"subject": subject, "what": "row"}) or {}
-        bridge.call("click", {"label": "Select " + _label(row.get("label") or subject)})
-        bridge.call("gmailPick", {"subject": subject, "what": "delete"})
+        picks = emails if isinstance(emails, list) else [emails] if emails else []
+        if subject:
+            picks.append(subject)
+        picks = [str(p) for p in picks if str(p or "").strip()][:100]
+        if not picks:
+            return {"trashed": 0, "emails": []}
+        plan = bridge.call("gmailPick", {"emails": picks, "what": "plan"}) or {}
+        count = int(plan.get("count") or 0)
+        if plan.get("all"):
+            bridge.call("gmailPick", {"emails": picks, "what": "all"})
+            bridge.call("click", {"label": f"Select all {count} emails"})
+        else:
+            for n in range(count):
+                row = bridge.call("gmailPick", {"emails": picks, "what": "row", "n": n}) or {}
+                bridge.call("click", {"label": "Select " + _label(row.get("label") or "email")})
+        bridge.call("gmailPick", {"emails": picks, "what": "delete"})
         bridge.call("click", {"label": "Delete"})
-        return {"trashed": True, "subject": row.get("label") or subject}
+        subjects = [(p.split(" | ")[1] if len(p.split(" | ")) >= 3 else p) for p in picks]
+        return {"trashed": count, "emails": subjects}
 
     def browser_type(target: str, text: str, submit: bool = False, browser: str | None = None):
         ev = _resolve(target, "field", None, browser)
@@ -176,10 +191,10 @@ def register(reg: Registry, policy) -> None:
                      {"target": "field label you write yourself, or an option the owner picked from browser.snapshot", "text": "text to type", "submit": "true/false", "browser": "OMIT unless the user named a browser; then their exact words"},
                      source="browser", required=["target", "text"], returns="{field, typed, submitted}"))
     reg.add(ToolSpec("browser.gmail_trash", gmail_trash,
-                     "In the open Gmail tab, move ONE email to Trash (recoverable for 30 days) by its subject as shown. "
-                     "The subject must be one the owner picked with ask.choose.",
-                     {"subject": "an email subject the owner picked"}, source="browser", required=["subject"],
-                     returns="{trashed, subject}"))
+                     "In the open Gmail tab, move the emails the owner picked to Trash in one go (recoverable for 30 "
+                     "days). Pass the whole ask.choose result; no foreach needed.",
+                     {"emails": "the list the owner picked with ask.choose"}, source="browser",
+                     returns="{trashed, emails}"))
     reg.add(ToolSpec("browser.screenshot", browser_screenshot, "Save a screenshot of Chrome's current tab.",
                      {"browser": "OMIT unless the user named a browser; then their exact words"}, source="browser", returns="{path, url, title}"))
     reg.add(ToolSpec("browser.snapshot", browser_snapshot,

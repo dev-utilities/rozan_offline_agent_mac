@@ -121,6 +121,9 @@ EXAMPLE_GMAIL = """EXAMPLE for "trash my marketing emails older than 2 months":
 
 # Used when the Gmail tools are not set up: mail is read in the browser instead.
 EXAMPLE_BROWSER_MAIL = """Gmail is NOT connected (there are no gmail.* tools). For email, use the browser on https://mail.google.com.
+When the request names a sender, company or topic, open Gmail's search for it instead of the inbox:
+https://mail.google.com/mail/u/0/#search/<words joined with +> (e.g. #search/zelle+bank+of+america).
+Write the reader's question about the owner's request, not a generic one.
 EXAMPLE for "which of my emails can be deleted?":
 {"goal":"Show the inbox emails with a delete suggestion for each","steps":[
  {"id":"open","tool":"browser.open","args":{"url":"https://mail.google.com/mail/u/0/#inbox"}},
@@ -128,15 +131,16 @@ EXAMPLE for "which of my emails can be deleted?":
  {"id":"v","quarantine":{"input":{"$ref":"page.text"},"schema":"EmailList","question":"List the emails shown and say which look safe to delete."}},
  {"id":"s","tool":"show","args":{"text":{"$ref":"v"}}}
 ]}
-EXAMPLE for "delete the emails you suggested" (you never see the table: the owner picks, then each pick is trashed):
-{"goal":"Move the suggested emails to Trash after the owner picks them","steps":[
- {"id":"open","tool":"browser.open","args":{"url":"https://mail.google.com/mail/u/0/#inbox"}},
+EXAMPLE for "delete all my Uber Eats promo emails" (you never see the emails: the reader marks the matches, the owner picks, then the picks are trashed together):
+{"goal":"Find Uber Eats promotion emails and move the ones the owner picks to Trash","steps":[
+ {"id":"open","tool":"browser.open","args":{"url":"https://mail.google.com/mail/u/0/#search/uber+eats"}},
  {"id":"page","tool":"browser.read","args":{}},
- {"id":"v","quarantine":{"input":{"$ref":"page.text"},"schema":"EmailList","question":"List the emails shown and say which look safe to delete."}},
+ {"id":"v","quarantine":{"input":{"$ref":"page.text"},"schema":"EmailList","question":"List the emails shown; delete=true for Uber Eats promotion emails."}},
  {"id":"pick","tool":"ask.choose","args":{"question":"Move these emails to Trash? Untick any to keep.","options":{"$ref":"v.to_delete"},"suggested":{"$ref":"v.to_delete"},"multiple":true}},
- {"id":"each","foreach":{"$ref":"pick"},"as":"p","steps":[{"id":"del","tool":"browser.gmail_trash","args":{"subject":{"$ref":"p"}}}]},
- {"id":"done","tool":"show","args":{"text":{"$ref":"pick"}}}
+ {"id":"del","tool":"browser.gmail_trash","args":{"emails":{"$ref":"pick"}}},
+ {"id":"done","tool":"show","args":{"text":{"$ref":"del"}}}
 ]}
+For "delete the emails you suggested", do the same on the inbox with the generic question.
 If the owner names emails to keep (e.g. "skip X"), still ask: they untick X in the list."""
 
 

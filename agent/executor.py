@@ -21,6 +21,7 @@ from .approval import Approver
 from .planner import RESERVED_ARGS
 from .domains import KnownDomains
 from .audit import Audit
+from .schemas import OWNER_REQUEST
 from .planner import ForEachStep, Plan, QuarantineStep, Step, ToolStep
 from .policy import Policy, PolicyViolation
 from .quarantine import QuarantinedReader, QuarantineError
@@ -220,6 +221,9 @@ class Executor:
         """The owner picks from options (often read from an untrusted page). What the owner picks is
         the owner's decision, so the result is tagged `user`; options nobody picked never come back."""
         chooser = getattr(self.approver, "choose", None)
+        # Small planners wrap a list in another list ("options": [{"$ref": "v.items"}]): one flat list.
+        flat = lambda v: [y for x in v for y in (x if isinstance(x, list) else [x])] if isinstance(v, list) else v  # noqa: E731
+        raw_args["options"], raw_args["suggested"] = flat(raw_args.get("options")), flat(raw_args.get("suggested"))
         options = raw_args.get("options")
         selected = chooser(str(raw_args.get("question", "")), options, bool(raw_args.get("multiple", True)),
                            raw_args.get("suggested")) if chooser else []
@@ -232,14 +236,21 @@ class Executor:
         self._tick()
         q = step.quarantine
         content = self._resolve(q["input"], scope)
+        question = q["question"]
+        if self.request and self.request[:300] not in question:
+            # Small planners copy a generic question from an example; the owner's words say what to look for.
+            question += f"\nThe owner's request (what to look for): {self.request[:300]}"
+        token = OWNER_REQUEST.set(self.request or "")
         try:
-            out = self.reader.ask(q["question"], content, q["schema"])
+            out = self.reader.ask(question, content, q["schema"])
         except QuarantineError as e:
             self.audit.log("quarantine.error", step=step.id, error=str(e))
             self.print(f"[quarantine] {step.id}: {e}")
             # A failed read yields no decision; downstream `when` on it will be a non-bool and fail closed.
             return taint({"error": str(e)}, *content.sources, "quarantine")
-        self.audit.log("quarantine", step=step.id, schema=q["schema"], question=q["question"], result=out)
+        finally:
+            OWNER_REQUEST.reset(token)
+        self.audit.log("quarantine", step=step.id, schema=q["schema"], question=question, result=out)
         return out
 
     def _eval_cond(self, cond: Dict[str, Any], scope: Dict[str, Tainted]) -> Tuple[bool, FrozenSet[str]]:

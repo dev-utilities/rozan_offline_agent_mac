@@ -105,3 +105,16 @@ def test_timeout_and_cancel_pick_nothing():
     ap2.close()
     th.join(2)
     assert out == [[]]
+
+
+def test_options_wrapped_in_an_extra_list_become_one_flat_list(setup):
+    make, clicks, events, reg = setup
+    plan = {"goal": "pick", "steps": [
+        {"id": "c", "tool": "browser.controls", "args": {}},
+        {"id": "pick", "tool": "ask.choose", "args": {"question": "Which?", "options": [{"$ref": "c.checkboxes"}],
+                                                      "suggested": [], "multiple": True}}]}
+    ex, stop = make([["Select Flash sale"]])
+    ex.run(Plan.model_validate(plan))
+    stop.set()
+    req = [e for e in events if e["type"] == "choice.request"][0]
+    assert req["options"] == PAGE["checkboxes"]

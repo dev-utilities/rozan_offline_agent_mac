@@ -7,6 +7,7 @@ Free-text fields exist, but policy treats them as display-only data.
 """
 from __future__ import annotations
 
+import contextvars
 import re
 from typing import ClassVar, Dict, List, Literal, Type
 
@@ -73,6 +74,16 @@ IMPORTANT_MAIL = re.compile(
     r"order|shipped|shipping|deliver|tracking|bank|account|tax|insurance|appointment|prescription|"
     r"credit (card|score)|card ending|recipient", re.I)
 
+# The owner's own words for the run being read (set by the executor around each reader call). Trusted text:
+# lets the keep-important rule step aside for exactly the kind of email the owner asked about.
+OWNER_REQUEST: contextvars.ContextVar[str] = contextvars.ContextVar("rozan_owner_request", default="")
+
+
+def owner_named(text: str) -> bool:
+    """True if a keep-worthy word in `text` (zelle, bank, invoice...) is also in the owner's request."""
+    asked = OWNER_REQUEST.get().lower()
+    return bool(asked) and any(m.group(0).lower() in asked for m in IMPORTANT_MAIL.finditer(text))
+
 
 def _clip(data, limits: Dict[str, int]):
     """Cut over-long text to its limit instead of rejecting the whole answer (the cap is what matters)."""
@@ -99,8 +110,10 @@ class EmailRow(_Strict):
     @model_validator(mode="after")
     def _keep_important(self) -> "EmailRow":
         # Small readers mark security notices and payment confirmations as "notifications" to delete.
-        # Anything that looks like one is kept, whatever the model said (the safe direction).
-        if self.delete and IMPORTANT_MAIL.search(f"{self.sender} {self.subject} {self.preview}"):
+        # Anything that looks like one is kept, whatever the model said (the safe direction), unless the owner
+        # asked about exactly that kind of email ("delete my Zelle emails"); they still tick each one.
+        text = f"{self.sender} {self.subject} {self.preview}"
+        if self.delete and IMPORTANT_MAIL.search(text) and not owner_named(text):
             self.delete = False
             self.reason = "Kept: looks like a security, account or payment email"
         return self
@@ -125,19 +138,23 @@ class EmailList(_Strict):
         return data
 
     rows: List[EmailRow] = Field(max_length=20, default_factory=list)
-    planner_note: ClassVar[str] = "to_delete: list of the subjects with delete=true (computed by code; use as ask.choose options)."
+    planner_note: ClassVar[str] = ("to_delete: the emails with delete=true as 'sender | subject | preview' labels "
+                                   "(computed by code; use as ask.choose options, then pass the owner's picks to browser.gmail_trash as emails).")
 
     @computed_field
     @property
     def to_delete(self) -> List[str]:
+        clean = lambda t: (t or "").replace(" | ", " / ").strip()     # noqa: E731  (" | " separates the parts)
         out: List[str] = []
         for r in self.rows:
-            if r.delete and r.subject not in out:
-                out.append(r.subject)
+            label = f"{clean(r.sender) or '-'} | {clean(r.subject)} | {clean(r.preview)}"
+            if r.delete and label not in out:
+                out.append(label)
         return out
     shape: ClassVar[str] = ('"rows": [{"sender": str, "subject": str, "preview": str (at most 8 words), '
                             '"delete": bool, "reason": str (short)}] (at most 20, in page order). '
-                            'delete=true for ads, sales, promotions, newsletters, digests and routine social/app '
+                            'If the owner\'s request says which emails (a sender, topic or kind), delete=true for '
+                            'exactly the emails that match it and false for every other. Otherwise delete=true for ads, sales, promotions, newsletters, digests and routine social/app '
                             'notifications; delete=false for personal or work mail, bills, statements, receipts, '
                             'orders and deliveries, security or account alerts')
 

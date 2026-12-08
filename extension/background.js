@@ -215,38 +215,100 @@ function pageRead(maxChars) {
   return { title: document.title, url: location.href, text: (document.body ? document.body.innerText : '').slice(0, maxChars) };
 }
 
-// Gmail list view: aim at one email row's checkbox (by its subject as shown), or at the toolbar Delete
-// button once exactly that one email is selected. Gmail's rows are not buttons, so the generic resolver
-// cannot reach them. Sets window.__rozanTarget for the click handler.
-function pageGmailPick(subject, what) {
+// Scroll through the page's main scrolling area (the window, or the biggest scrolling panel, as in Gmail),
+// so the owner sees it reviewed and lazily loaded rows appear; then back to the top. Capped at ~6 s.
+async function pageScrollThrough() {
+  const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
+  const scrolls = (el) => { const st = getComputedStyle(el); return /(auto|scroll)/.test(st.overflowY) && el.scrollHeight > el.clientHeight + 40; };
+  let box = document.scrollingElement;
+  let best = box && box.scrollHeight > box.clientHeight + 40 ? box.clientHeight : 0;
+  for (const el of document.querySelectorAll('div,main,section')) {
+    if (el.clientHeight > best && el.clientHeight > 200 && scrolls(el)) { box = el; best = el.clientHeight; }
+  }
+  if (!box || !best) return { scrolled: 0 };
+  let steps = 0;
+  while (steps < 20 && box.scrollTop + box.clientHeight < box.scrollHeight - 4) {
+    box.scrollBy({ top: Math.round(box.clientHeight * 0.8), behavior: 'smooth' });
+    await pause(300);
+    steps += 1;
+  }
+  await pause(200);
+  box.scrollTo({ top: 0, behavior: 'smooth' });
+  await pause(300);
+  return { scrolled: steps };
+}
+
+// Gmail list view. `emails`: the owner's picks as "sender | subject | preview" labels (or bare subjects).
+// what = 'plan'  -> which rows on this page they are ({count, all}); nothing is aimed
+//        'row'   -> aim at the checkbox of the n-th picked row (n = 0 needs nothing selected yet)
+//        'all'   -> aim at Gmail's select-all checkbox (only when every row on the page was picked)
+//        'delete'-> aim at the toolbar Delete, only if exactly the picked rows are selected
+// Gmail's rows are not buttons, so the generic resolver cannot reach them. Sets window.__rozanTarget.
+function pageGmailPick(emails, what, n) {
   const norm = (s) => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
   const strip = (s) => norm(s).replace(/(\.\.\.|…)$/, '').trim();
   const visible = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
   if (!/^https:\/\/mail\.google\.com\//.test(location.href)) return { __error: 'this tab is not Gmail' };
   const rows = Array.from(document.querySelectorAll('tr.zA')).filter(visible);
   const subj = (row) => { const b = row.querySelector('.bog'); return b ? b.innerText : ''; };
-  const want = strip(subject);
-  if (!want) return { __error: 'no subject given' };
-  const same = (row) => { const s = norm(subj(row)); return s === norm(subject) || (want.length >= 8 && s.startsWith(want)); };
+  const snip = (row) => { const b = row.querySelector('.y2'); return b ? b.innerText.replace(/^\s*-\s*/, '') : ''; };
+  const from = (row) => { const b = row.querySelector('[email]'); return b ? (b.getAttribute('name') || '') + ' ' + b.getAttribute('email') : ''; };
+  const sameSubj = (s, want) => { const a = norm(s), w = strip(want); return !!w && (a === norm(want) || (w.length >= 8 && a.startsWith(w))); };
   const boxOf = (row) => row.querySelector('[role=checkbox]');
-  const checked = rows.filter((r) => { const b = boxOf(r); return b && b.getAttribute('aria-checked') === 'true'; });
+  const isChecked = (row) => { const b = boxOf(row); return !!b && b.getAttribute('aria-checked') === 'true'; };
+  const wants = (emails || []).map((e) => {
+    const p = String(e || '').split(' | ');
+    return p.length >= 3 ? { sender: p[0], subject: p[1], preview: p.slice(2).join(' | ') } : { sender: '', subject: p.join(' | '), preview: '' };
+  }).filter((w) => strip(w.subject));
+  if (!wants.length) return { __error: 'no email given' };
+  // Match each pick to one row: by subject, then preview, then sender to tell apart rows with the same subject.
+  const used = new Set();
+  const picked = [];
+  for (const w of wants) {
+    let c = rows.map((r, i) => i).filter((i) => !used.has(i) && sameSubj(subj(rows[i]), w.subject));
+    if (!c.length) return { __error: 'no email with the subject "' + w.subject + '" is on this page' };
+    const narrow = (test) => { const k = c.filter(test); if (k.length) c = k; };
+    const pv = norm(w.preview).slice(0, 25);
+    if (c.length > 1 && pv) narrow((i) => norm(snip(rows[i])).includes(pv));
+    if (c.length > 1 && norm(w.sender) && w.sender !== '-') narrow((i) => norm(from(rows[i])).includes(norm(w.sender)));
+    if (c.length > 1) {
+      // Still several: fine only if the owner picked every email with this subject on the page.
+      const asked = wants.filter((x) => sameSubj(x.subject, w.subject) || sameSubj(w.subject, x.subject)).length;
+      const there = rows.filter((r) => sameSubj(subj(r), w.subject)).length;
+      if (asked < there) return { __error: 'several emails are titled "' + w.subject + '"; could not tell which one was picked' };
+    }
+    used.add(c[0]);
+    picked.push(c[0]);
+  }
   const aim = (el, label) => {
     window.__rozanTarget = el;
+    el.scrollIntoView({ block: 'nearest' });
     const r = el.getBoundingClientRect();
     return { label, rect: [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)], page: location.href };
   };
-  if (what === 'row') {
-    if (checked.length) return { __error: checked.length + ' email(s) are already selected in Gmail; clear the selection first' };
-    const row = rows.find(same);
-    if (!row) return { __error: 'no email with the subject "' + subject + '" is on this page' };
+  const all = picked.length > 1 && picked.length === rows.length;
+  if (what === 'plan') return { count: picked.length, all, rows: rows.length };
+  if (what === 'row' || what === 'all') {
+    if (!n && rows.some(isChecked)) return { __error: rows.filter(isChecked).length + ' email(s) are already selected in Gmail; clear the selection first' };
+    if (what === 'all') {
+      if (!all) return { __error: 'not every email on this page was picked' };
+      const tb = document.querySelector('[gh="mtb"]');
+      const box = tb && Array.from(tb.querySelectorAll('[role=checkbox]')).find(visible);
+      if (!box) return { __error: "Gmail's select-all checkbox is not visible" };
+      return aim(box, 'all ' + rows.length + ' emails');
+    }
+    const row = rows[picked[n || 0]];
+    if (!row) return { __error: 'no such pick' };
     const box = boxOf(row);
     if (!box) return { __error: 'that email row has no checkbox' };
     return aim(box, subj(row));
   }
   if (what === 'delete') {
-    // Only ever delete exactly the one email that was just ticked.
-    if (checked.length !== 1 || !same(checked[0])) {
-      return { __error: 'expected exactly the email "' + subject + '" to be selected, found ' + checked.length + ' selected' };
+    // Only ever delete exactly the emails that were picked.
+    const checked = rows.map((r, i) => i).filter((i) => isChecked(rows[i]));
+    const want = new Set(picked);
+    if (checked.length !== want.size || checked.some((i) => !want.has(i))) {
+      return { __error: 'expected exactly the ' + want.size + ' picked email(s) to be selected, found ' + checked.length + ' selected' };
     }
     const btn = Array.from(document.querySelectorAll('[role=button][aria-label="Delete"],[role=button][data-tooltip="Delete"]'))
       .filter((b) => visible(b) && !b.closest('tr.zA'))[0];
@@ -525,7 +587,12 @@ const HANDLERS = {
     return (await chrome.tabs.query({})).map((t) => ({ id: t.id, url: t.url, title: t.title, active: t.active,
       incognito: t.incognito, rozan: mine.has(t.id) }));
   },
-  read: async ({ maxChars }) => withStatus('Reading page…', (tab) => inPage(pageRead, [maxChars || 30000], tab)),
+  read: async ({ maxChars }) => withStatus('Reading page…', async (tab) => {
+    if ((await running()) && (await inRozanGroup(tab))) {
+      try { await inPage(pageScrollThrough, [], tab); } catch (e) { /* reading still works without it */ }
+    }
+    return inPage(pageRead, [maxChars || 30000], tab);
+  }),
   controls: async ({ limit }) => withStatus('Looking at buttons and fields…',
     (tab) => inPage(pageControls, [Math.min(limit || 80, 150)], tab)),
   resolve: async ({ target, kind, index, ref, refName }) => {
@@ -533,9 +600,11 @@ const HANDLERS = {
     return inPage(pageResolve, [String(target || ''), kind === 'field' ? 'field' : 'control', index ?? null,
       ref ? String(ref) : null, refName ?? null], tab);
   },
-  gmailPick: async ({ subject, what }) => {
+  gmailPick: async ({ emails, subject, what, n }) => {
     const tab = await actTab();
-    return inPage(pageGmailPick, [String(subject || ''), what === 'delete' ? 'delete' : 'row'], tab);
+    const list = Array.isArray(emails) ? emails.map(String).slice(0, 100) : [String(subject || '')];
+    const step = ['plan', 'row', 'all', 'delete'].includes(what) ? what : 'row';
+    return inPage(pageGmailPick, [list, step, Number.isInteger(n) ? n : 0], tab);
   },
   snapshot: async ({ limit }) => withStatus('Looking at the page…',
     (tab) => inPage(pageSnapshot, [Math.max(1, Math.min(limit || 120, 300))], tab)),
