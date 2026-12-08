@@ -40,24 +40,22 @@ final class SetupModel: ObservableObject {
 
     init() {
         let env = """
-            export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/Applications/Ollama.app/Contents/Resources:$PATH"
+            export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
             ROOT=\(Self.q(Paths.root.path)); PY=\(Self.q(Paths.python.path)); SUPPORT=\(Self.q(Paths.support.path))
             VENV="$SUPPORT/venv"; MODEL=\(Paths.model)
             """
-        let ollamaUp = "curl -sf http://127.0.0.1:11434/api/version >/dev/null"
         steps = [
-            SetupStep(id: "ollama", title: "Ollama", why: "Runs the AI model on this Mac. Nothing is sent to the cloud.",
-                      check: env + "\n[ -d /Applications/Ollama.app ] || command -v ollama >/dev/null",
+            SetupStep(id: "llama", title: "llama.cpp", why: "Runs the AI model on this Mac: one small program, no extra app. Nothing is sent to the cloud.",
+                      check: env + "\ncommand -v llama-server >/dev/null",
                       install: env + """
 
                         set -e
-                        T=$(mktemp -d)
-                        echo "Downloading Ollama from ollama.com…"
-                        curl -fL --progress-bar -o "$T/Ollama.zip" https://ollama.com/download/Ollama-darwin.zip
-                        ditto -xk "$T/Ollama.zip" /Applications
-                        open -ga Ollama
-                        for i in $(seq 1 40); do \(ollamaUp) && echo "Ollama is running." && exit 0; sleep 1; done
-                        echo "Ollama was installed but did not start; open it from Applications." ; exit 1
+                        if ! command -v brew >/dev/null; then
+                          echo "Homebrew is needed to install llama.cpp. Install it from https://brew.sh, then press Install again."
+                          exit 1
+                        fi
+                        echo "Installing llama.cpp with Homebrew…"
+                        brew install llama.cpp
                         """),
             SetupStep(id: "python", title: "Python 3.11 or newer", why: "Rozan's core is written in Python. Installed with uv, no admin password.",
                       check: env + "\n[ -x \"$PY\" ] || { command -v uv >/dev/null && uv python find '>=3.11' >/dev/null; }",
@@ -71,7 +69,7 @@ final class SetupModel: ObservableObject {
                         uv python find '>=3.11' || uv python install 3.12
                         """),
             SetupStep(id: "env", title: "Rozan's Python packages", why: "A private environment for Rozan (FastAPI, pydantic…).",
-                      check: env + "\n\"$PY\" -c 'import fastapi, uvicorn, pydantic, yaml, httpx, cryptography' 2>/dev/null",
+                      check: env + "\n\"$PY\" -c 'import fastapi, uvicorn, pydantic, yaml, httpx, cryptography, gguf' 2>/dev/null",
                       install: env + """
 
                         set -e
@@ -79,13 +77,13 @@ final class SetupModel: ObservableObject {
                         if [ ! -x "$VENV/bin/python" ]; then uv venv --python "$(uv python find '>=3.11')" "$VENV"; fi
                         uv pip install --python "$VENV/bin/python" -r "$ROOT/requirements.txt"
                         """),
-            SetupStep(id: "model", title: "AI model (\(Paths.model), about 3.4 GB)", why: "The local model Rozan thinks with.",
-                      check: env + "\n(\(ollamaUp) || (open -ga Ollama; sleep 5)); curl -sf http://127.0.0.1:11434/api/tags | grep -q \"\\\"$MODEL\\\"\"",
+            SetupStep(id: "model", title: "AI model (\(Paths.model), about 2.7 GB)", why: "The local model Rozan thinks with.",
+                      check: env + "\nls \"$HOME/.personal_agent/models/\"*.gguf >/dev/null 2>&1 && cd \"$ROOT\" && \"$VENV/bin/python\" -c 'import sys; from agent.engine import get_engine; sys.exit(0 if get_engine().has(sys.argv[1]) else 1)' \"$MODEL\"",
                       install: env + """
 
                         set -e
-                        \(ollamaUp) || { open -ga Ollama; sleep 5; }
-                        ollama pull "$MODEL"
+                        cd "$ROOT"
+                        "$VENV/bin/python" -m agent.engine pull "$MODEL"
                         """),
             SetupStep(id: "bridge", title: "Chrome connection", why: "Lets Rozan use your Chrome. You can also skip this.",
                       check: env + """

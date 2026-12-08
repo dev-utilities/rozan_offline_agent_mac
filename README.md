@@ -3,7 +3,7 @@
 *Rozan* (روزن) is Urdu for a small window: it sees your Mac, and nothing leaves it.
 
 Rozan is a desktop agent that can work with your files, apps, browser and mail **using only local
-models** (Ollama on your Mac). No prompt, page, email or file is ever sent to a third-party AI. It is
+models** (llama.cpp on your Mac, started and stopped by Rozan itself; no Ollama app). No prompt, page, email or file is ever sent to a third-party AI. It is
 built so that **prompt injection cannot turn into an action**, following the CaMeL design
 (Google DeepMind): a planner that never sees untrusted content, a quarantined reader that cannot act,
 and a policy enforced in code.
@@ -61,10 +61,11 @@ The worst case of a fully fooled reader is a *wrong verdict on the item it read*
 2. Open it and drag **Rozan** to **Applications**, then open Rozan.
 3. **Rozan Setup** opens on first launch and checks everything it needs, each with an **Install** button
    (Details shows every command and its output):
-   - **Ollama**: runs the AI model on your Mac (downloaded from ollama.com).
+   - **llama.cpp**: runs the AI model on your Mac (`brew install llama.cpp`; one small program, no app).
    - **Python 3.11+**: installed with [uv](https://docs.astral.sh/uv/), no admin password.
    - **Rozan's Python packages**: a private environment in `~/Library/Application Support/Rozan`.
-   - **The AI model** (`qwen3.5:4b`, about 3.4 GB).
+   - **The AI model** (`qwen3.5:4b`, about 2.7 GB, in `~/.personal_agent/models`). The optional Unfiltered
+     model: `python -m agent.engine pull huihui_ai/qwen3.5-abliterated:4B-q4_K`.
    - **Chrome connection** (optional).
    When all are green, press **Start Rozan**. Setup is always available from the menu: *Rozan → Setup & Requirements…*
 4. Ask Rozan *"install your chrome extension"* to connect your browser. It asks for Accessibility permission

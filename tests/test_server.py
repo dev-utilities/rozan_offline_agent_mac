@@ -410,8 +410,8 @@ def test_settings_list_every_external_service(api):
     client, _ = api
     s = client.get("/settings", headers=H).json()
     services = {x["service"]: x for x in s["external_services"]}
-    assert set(services) == {"ollama", "gmail", "browser"}
-    assert services["ollama"]["local"] is True
+    assert set(services) == {"llama.cpp", "gmail", "browser"}
+    assert services["llama.cpp"]["local"] is True
     assert all(x["endpoints"] and x["note"] for x in services.values())
     assert s["paths"]["conversations"] is None   # this fixture runs without a store
 

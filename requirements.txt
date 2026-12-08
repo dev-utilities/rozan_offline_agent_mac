@@ -5,3 +5,4 @@ httpx>=0.27
 fastapi>=0.110
 uvicorn[standard]>=0.29
 cryptography>=42
+gguf>=0.17        # only to convert a model into llama.cpp's layout (agent.engine pull)

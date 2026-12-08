@@ -296,10 +296,16 @@ class Policy:
 
     def external_services(self) -> List[dict]:
         """Everything that may leave this machine, for the settings screen and the audit trail."""
-        url = (os.environ.get("OLLAMA_URL") or self.ollama_url).rstrip("/")
+        if self.models.get("engine", "llamacpp") == "llamacpp":
+            from .engine import PORT
+            model = {"service": "llama.cpp", "enabled": True, "local": True, "endpoints": [f"http://127.0.0.1:{PORT}"],
+                     "note": "Rozan's own local model server (llama.cpp). The only model path in the code; no cloud API exists."}
+        else:
+            url = (os.environ.get("OLLAMA_URL") or self.ollama_url).rstrip("/")
+            model = {"service": "ollama", "enabled": True, "local": is_local_url(url), "endpoints": [url],
+                     "note": "Local language models. The only model path in the code; no cloud API exists."}
         return [
-            {"service": "ollama", "enabled": True, "local": is_local_url(url), "endpoints": [url],
-             "note": "Local language models. The only model path in the code; no cloud API exists."},
+            model,
             {"service": "gmail", "enabled": self.gmail_enabled, "local": False,
              "endpoints": [f"imaps://{self.gmail_imap_host}:993", f"smtps://{self.gmail_smtp_host}:465"],
              "note": "IMAP/SMTP with an app password from the secrets broker. Off: the gmail.* tools do not exist."},

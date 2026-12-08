@@ -79,6 +79,7 @@ tools:
 # plan), and only if `min_free_gb` of memory is free; otherwise the agent says memory is low.
 # One model in memory at a time.
 models:
+  engine: llamacpp          # Rozan's own llama.cpp server (no Ollama app). "ollama" uses network.ollama_url instead.
   fast: qwen3.5:4b
   watcher: false            # second check on each changing action; switch on in the menu or settings
   strong:

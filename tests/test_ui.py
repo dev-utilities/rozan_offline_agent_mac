@@ -192,7 +192,7 @@ def test_settings_show_policy_services_and_permissions(page):
     page.click("#btn-settings")
     body = page.locator("#settings-body")
     expect(body).to_contain_text("Where your data goes")
-    expect(body).to_contain_text("ollama")
+    expect(body).to_contain_text("llama.cpp")
     expect(body).to_contain_text("macOS permissions")
     expect(body).to_contain_text("Full Disk Access")
     expect(body).to_contain_text("gmail.send")

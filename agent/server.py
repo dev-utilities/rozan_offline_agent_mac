@@ -65,7 +65,7 @@ from .bridge import get_bridge
 from .domains import KnownDomains
 from .broker import SECRETS_PATH
 from .executor import ExecutionError, Executor
-from .llm import LLM, PLANNER_MODEL, READER_MODEL, OllamaLLM, unload
+from .llm import LLM, PLANNER_MODEL, READER_MODEL, LlamaCppLLM, OllamaLLM, unload
 from .models import LowMemory, ModelManager, StrongUnavailable, _free_gb, strong_from_config
 from .watcher import Watcher
 from .vault import Vault, VaultError
@@ -321,7 +321,10 @@ class AgentService:
         # asks Ollama. Empty/None means only the configured planner is available.
         self.model_lister: Callable[[], List[dict]] = lambda: []
         self.ollama_url: Optional[str] = None
+        # Drops a model from memory (one model in memory at a time). The real service sets the engine's.
+        self.unload_model: Callable[[str], None] = lambda name: unload(name, url=self.ollama_url)
         self.llm_factory: Optional[Callable[[str, Any], LLM]] = None
+        self.engine = None                                # agent.engine.Engine when Rozan runs its own llama.cpp
         self.approval_timeout_s = approval_timeout_s
         self.model_names = {"planner": planner_model, "reader": reader_model}
         self.started = time.time()
@@ -887,6 +890,9 @@ class AgentService:
             name = self._unfiltered_model_name()
         if name == "auto" or self.llm_factory is None:
             return None, None          # the default model and its careful second pass (thinking: see _make_plan)
+        if self.engine is not None:
+            from .engine import model_id
+            name = model_id(name)      # a chat saved with an Ollama name ("qwen3.5:4b") still works
         if name != self.model_names.get("planner"):
             info = next((m for m in self.list_models() if m["name"] == name), None)
             if info is None:
@@ -898,7 +904,7 @@ class AgentService:
             if self.current_run is not None:
                 raise modes.SettingsError("a plan is running with the default model; switch models when it ends")
             # one model in memory at a time: the default one (also the reader) makes room
-            unload(self.model_names["planner"], url=self.ollama_url)
+            self.unload_model(self.model_names["planner"])
         return self.llm_factory(name, modes.think_value(st["think"], name)), name
 
     def _unfiltered_model_name(self) -> str:
@@ -906,7 +912,7 @@ class AgentService:
             if m["unfiltered"]:
                 return m["name"]
         raise modes.SettingsError("no unfiltered model is installed "
-                                  "(ollama pull huihui_ai/qwen3.5-abliterated:4B-q4_K)")
+                                  "(python -m agent.engine pull huihui_ai/qwen3.5-abliterated:4B-q4_K)")
 
     def _unfiltered_answer(self, conv: Conversation, message: str, st: Dict[str, str]) -> str:
         """Text-only reply from the unfiltered model: no plan, no tools, and only the owner's own words
@@ -914,7 +920,7 @@ class AgentService:
         name = st["model"] if modes.is_unfiltered_model(st["model"]) else self._unfiltered_model_name()
         llm, name = self._chosen_llm(dict(st, model=name, unfiltered="off"))
         if llm is None or not hasattr(llm, "complete_text"):
-            raise modes.SettingsError("Unfiltered answers need a local Ollama model")
+            raise modes.SettingsError("Unfiltered answers need a local model")
         system = ("You are Rozan in Unfiltered answer mode, a private assistant on the owner's own Mac. "
                   "Answer the owner's question directly and completely in plain text or markdown. "
                   "You cannot run tools, open files or browse; if the task needs that, say what to do.")
@@ -923,7 +929,7 @@ class AgentService:
             text = llm.complete_text(system, (hist + "\n\n" if hist else "") + message)
         finally:
             if name != self.model_names.get("planner"):
-                unload(name, url=self.ollama_url)
+                self.unload_model(name)
         return text or "(no answer)"
 
     def plan_request(self, conversation_id: str, message: str) -> Turn:
@@ -958,7 +964,7 @@ class AgentService:
                                            self._history(conv, include_unfiltered=turn.unfiltered), llm, name)
                 finally:
                     if name is not None and name != self.model_names.get("planner"):
-                        unload(name, url=self.ollama_url)     # one model in memory: the default reads at run time
+                        self.unload_model(name)     # one model in memory: the default reads at run time
                 answer = direct_answer(plan) if plan is not None else None
                 turn.plan_only = plan is not None and answer is None and st["permission_mode"] == "plan"
             if answer is not None:
@@ -1230,7 +1236,13 @@ class AgentService:
         }
 
     def probe_ollama(self) -> dict:
-        """Blocking; reports whether Ollama answers and whether the configured models are pulled."""
+        """Blocking; reports whether the model server answers and whether the configured models are installed."""
+        if self.engine is not None:
+            names = {m["name"] for m in self.engine.installed()}
+            from .engine import model_id
+            return {"reachable": True, "engine": "llama.cpp", "url": self.engine.url,
+                    "running": self.engine.healthy(),
+                    "models_present": {k: model_id(v) in names for k, v in self.model_names.items()}}
         try:
             url = self.policy.effective_ollama_url()
         except PolicyViolation as e:
@@ -1353,8 +1365,10 @@ def build_service(policy: Policy, *, fake: bool = False, audit_path: Path = AUDI
         return AgentService(policy, lambda printer, show: build_fake_registry(policy, show=show),
                             ScriptedPlannerLLM(), ScriptedReaderLLM(), audit_path, store_dir=store_dir, fake=True,
                             planner_model="fake", reader_model="fake", scoper=Scoper(ScriptedScopeLLM()))
-    url = policy.effective_ollama_url()
     fast_name = os.environ.get("PLANNER_MODEL") or policy.models.get("fast") or PLANNER_MODEL
+    if policy.models.get("engine", "llamacpp") == "llamacpp":
+        return _with_engine(policy, fast_name, audit_path, store_dir)
+    url = policy.effective_ollama_url()
     fast = OllamaLLM(fast_name, url=url, keep_alive=os.environ.get("AGENT_KEEP_ALIVE", "1m"))
     models = ModelManager(fast, fast_name, strong_from_config(policy.models.get("strong")))
     svc = AgentService(policy, lambda printer, show: build_registry(policy, printer=printer, show=show),
@@ -1368,6 +1382,27 @@ def build_service(policy: Policy, *, fake: bool = False, audit_path: Path = AUDI
                                                                     think=think)
     svc.model_lister = lambda: ollama_models(url)
     svc.ollama_url = url
+    return svc
+
+
+def _with_engine(policy: Policy, fast_name: str, audit_path: Path, store_dir: Path) -> AgentService:
+    """Rozan's own llama.cpp server: no Ollama app. Model names are the engine's file names."""
+    from .engine import get_engine, model_id
+    engine = get_engine()
+    fast_name = model_id(fast_name)
+    fast = LlamaCppLLM(fast_name, engine=engine)
+    models = ModelManager(fast, fast_name, strong_from_config(policy.models.get("strong")),
+                          unload_fast=lambda: engine.unload(fast_name))
+    svc = AgentService(policy, lambda printer, show: build_registry(policy, printer=printer, show=show),
+                       fast, fast, audit_path, store_dir=store_dir, planner_model=fast_name,
+                       reader_model=fast_name, scoper=Scoper(fast), models=models)
+    svc.browser_ready = lambda: get_bridge().connected()
+    get_bridge().on_event = svc.browser_event
+    svc.on_run_state = lambda active: get_bridge().notify({"event": "run", "active": bool(active)})
+    svc.llm_factory = lambda name, think, keep_alive=None: LlamaCppLLM(name, engine=engine, think=think)
+    svc.model_lister = engine.installed
+    svc.unload_model = engine.unload
+    svc.engine = engine
     return svc
 
 

@@ -1,4 +1,5 @@
-"""Model clients. Only Ollama (local) is implemented; nothing here talks to a cloud API."""
+"""Model clients, all local: Rozan's own llama.cpp server (default), Ollama (optional), or another local
+OpenAI-compatible server. Nothing here talks to a cloud API."""
 from __future__ import annotations
 
 import json
@@ -82,6 +83,50 @@ class OllamaLLM:
                 raise httpx.HTTPStatusError(f"Ollama error {r.status_code}: {r.text[:300]}", request=r.request,
                                             response=r)
             return r.json()
+
+
+class LlamaCppLLM:
+    """Rozan's own llama.cpp server (agent.engine). Same interface as OllamaLLM; the server is started on
+    first use and loads the named model on demand, one model in memory at a time."""
+
+    def __init__(self, model: str, engine=None, timeout_s: float = 300, num_predict: int = 2048, think=None,
+                 **_ignored):
+        from .engine import get_engine, model_id
+        self.model = model
+        self.engine = engine or get_engine()
+        self._id = model_id(model)
+        self.timeout_s = timeout_s
+        self.num_predict = num_predict
+        self.think = think
+
+    def _thinking(self) -> bool:
+        t = self.think
+        if t is None:
+            return os.environ.get("AGENT_THINK", "false").lower() == "true"
+        if isinstance(t, str):
+            return t.lower() not in ("", "false", "off", "none")
+        return bool(t)
+
+    def _chat(self, system: str, user: str, json_mode: bool, temperature: float, max_tokens: int) -> str:
+        self.engine.ensure()
+        payload = {"model": self._id, "temperature": temperature, "max_tokens": max_tokens,
+                   "chat_template_kwargs": {"enable_thinking": self._thinking()},
+                   "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
+        with httpx.Client(timeout=httpx.Timeout(self.timeout_s, read=self.timeout_s)) as client:
+            r = client.post(f"{self.engine.url}/v1/chat/completions", json=payload)
+            if r.status_code >= 400:
+                raise httpx.HTTPStatusError(f"model server error {r.status_code}: {r.text[:300]}",
+                                            request=r.request, response=r)
+            return r.json()["choices"][0]["message"].get("content") or ""
+
+    def complete_json(self, system: str, user: str) -> str:
+        return self._chat(system, user, True, 0, self.num_predict)
+
+    def complete_text(self, system: str, user: str, num_predict: int = 1200) -> str:
+        """A plain-text reply (no JSON mode). Used only for text answers that never drive tools."""
+        return self._chat(system, user, False, 0.3, num_predict).strip()
 
 
 class OpenAICompatLLM:

@@ -73,7 +73,7 @@ def top_apps(limit: int = 5, own_pid: int | None = None) -> list[dict]:
         name = app_name(path)
         if pid == own_pid:
             name = "Rozan (its core)"
-        elif name.lower() == "ollama":
+        elif name.lower() in ("ollama", "llama-server"):
             name = "Ollama (Rozan's AI model)"
         elif name in ("PersonalAgent", "Rozan"):
             name = "Rozan"
